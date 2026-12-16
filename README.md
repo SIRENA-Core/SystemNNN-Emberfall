@@ -8,7 +8,7 @@
 
 **移植作者：[PorisRora](https://github.com/PorisRora)**
 
-- C++ 内核负责剧情脚本、图层、特效和音频。
+- C++ 内核负责剧情脚本、图层、特效和音频；Android 原生库由 Rust 胶水层（JNI 薄跳板、安全 C ABI 封装）产出，呈现与合成由 wgpu 逐步接管，失败自动回退软件路径。
 - 按游戏自身配置呈现标题、对话、菜单、存读档和鉴赏界面。
 - 支持触屏操作、自动播放、已读快进、历史回看。剧情正文可选 60%、85%、100% 和 115%，默认 85%。
 - 存档保存在游戏目录的 `sav` 中，使用原版槽位并自动生成台词摘要。标题的读取按钮按游戏配置判断无存档时是否禁用。
@@ -20,7 +20,7 @@
 
 安装后选择包含 `spt/sys.spt` 的已解压游戏目录即可。游戏资源需自行提供，兼容程度因游戏版本而异。
 
-[播放器说明](platform/android/README.md) · [构建说明](platform/android/BUILDING.md) · [TYN 接入说明](platform/android/tyn/README.md) · [Rust/wgpu 改造方案](docs/rust-wgpu-migration-plan.md)
+[播放器说明](platform/android/README.md) · [构建说明](platform/android/BUILDING.md) · [TYN 接入说明](platform/android/tyn/README.md) · [Rust/wgpu 改造方案](docs/rust-wgpu-migration-plan.md) · [阶段报告](docs/phase-reports/)
 
 ## 移植测试游戏
 

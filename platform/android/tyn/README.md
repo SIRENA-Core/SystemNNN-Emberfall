@@ -6,7 +6,7 @@ Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运�
 
 - `overlay/engine/` 放入 TYN 的 `:engine` 模块。两种接入包都含播放器 Java、`SystemNnnHost` 和许可资产。`split-so` 含 `libsystemnnn.so` 与五个 FFmpeg 共享库。`single-so` 将同一套 FFmpeg 功能静态链接到唯一的 `libsystemnnn.so`。宿主选用其中一套。
 - `integration/` 包含 Manifest 片段、R8 规则、Gradle 与游戏库接入示例。按说明合并到宿主现有文件。[宿主接入示例](integration/host-hooks.md)
-- `source/` 是 Emberfall 可公开的构建源码范围。包含核心、渲染、音频、JNI、独立播放器和构建脚本。
+- `source/` 是 Emberfall 可公开的构建源码范围。包含核心、渲染、音频、JNI、独立播放器和构建脚本，也包含 Rust 工作区（`Cargo.toml`、`Cargo.lock`、`crates/`、`.cargo/`、`rust-toolchain.toml`、`deny.toml`）与 `docs/` 方案/阶段记录。
 - `third_party/ffmpeg/` 提供 APK 对应的 FFmpeg 8.1.3 源码压缩包和构建脚本。[第三方许可与源码说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
 
 ## 启动与存档
@@ -23,16 +23,30 @@ Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运�
 
 ## 重新导出与重建
 
-在 Emberfall 的 Git 工作区保留与播放器 Manifest 版本对应的签名 APK 及 FFmpeg 源码包，使用独立播放器构建所用的 Android SDK 和 JDK 17。
+在 Emberfall 的 Git 工作区保留与播放器 Manifest 版本对应的签名 APK 及 FFmpeg 源码包，使用独立播放器构建所用的 Android SDK 和 JDK 17。脚本会自动探测 macOS/Linux 的 SDK、build-tools（优先 36.0.0）与 `android-36`；Windows 仍按原布局探测，也可用 `JAVA_HOME`/`ANDROID_SDK_ROOT` 指定。
 
 ```powershell
 python platform/android/package_tyn.py
 python platform/android/package_tyn.py --layout single
+python platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
 ```
 
-第一条命令从正式分离 APK 导出 `split-so`，第二条从 `*-single-arm64.apk` 导出 `single-so`。每套都在 `build/tyranor/` 生成同名的 `SystemNNN-Emberfall-<版本>-<布局>-so-tyn-integration` 目录及 ZIP。导出会验证 APK 的签名和版本、编译 Java 副本并检查 JNI 符号。
+macOS/Linux：
 
-从随包源码重建时，将 `third_party/ffmpeg/ffmpeg-8.1.3-source.tar.gz` 复制到 `source/build/tyranor/`，再从 `source/` 运行 `python platform/android/build_player.py` 构建分离版。加上 `--movie-codec-linkage static` 构建单库版。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
+```sh
+python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
+```
+
+第一条命令从正式分离 APK 导出 `split-so`，第二条从 `*-single-arm64.apk` 导出 `single-so`；`--apk` 可直接指定某次签名的 Rust APK。每套都在 `build/tyranor/` 生成同名的 `SystemNNN-Emberfall-<版本>-<布局>-so-tyn-integration` 目录及 ZIP。导出会验证 APK 的签名和版本、编译 Java 副本并检查 JNI 符号。旧 APK 若未内嵌 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成后再打包。
+
+从随包源码重建时，将 `third_party/ffmpeg/ffmpeg-8.1.3-source.tar.gz` 复制到 `source/build/tyranor/`，再从 `source/` 运行 `python platform/android/build_player.py` 构建分离版。加上 `--movie-codec-linkage static` 构建单库版。分离版现可由 Rust 胶水层构建：`python3 platform/android/build_player.py --native rust`（需要 Rust 1.96.0、cargo-ndk 4.1.2 与 Android NDK r28，输出 `build/tyranor/SystemNNN-Emberfall-0.8.1-rust-arm64.apk`）。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
+
+Rust 依赖许可清单由 `platform/android/gen_rust_licenses.py` 依据 `Cargo.lock`/`cargo metadata` 与本地 cargo registry 源生成，构建时自动写入 APK 的 `assets/licenses/rust-licenses.txt`。需要单独再生成时：
+
+```sh
+python3 platform/android/gen_rust_licenses.py --output build/tyranor/rust-licenses.txt
+python3 platform/android/gen_rust_licenses.py --update-notices THIRD_PARTY_NOTICES.md
+```
 
 ## 用修改过的 FFmpeg 重新链接单库
 

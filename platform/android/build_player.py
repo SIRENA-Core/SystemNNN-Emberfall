@@ -423,9 +423,19 @@ def main():
                              (codec / "source/COPYING.LGPLv2.1", "ffmpeg-lgpl-2.1.txt"),
                              (ANDROID / "app/assets/licenses/VNTranslationTools-MIT.txt", "VNTranslationTools-MIT.txt")):
             shutil.copyfile(source, licenses / name)
+        # The Rust license manifest is derived from Cargo.lock and the local
+        # cargo registry for both native modes, so it always matches the
+        # dependencies of the shipped library (generation failure aborts).
+        rust_licenses = licenses / "rust-licenses.txt"
+        run([sys.executable, ANDROID / "gen_rust_licenses.py", "--output", rust_licenses])
+        if not rust_licenses.is_file():
+            raise SystemExit("error: gen_rust_licenses.py did not produce assets/licenses/rust-licenses.txt")
         (licenses / "emberfall-source.txt").write_text(
             "Copyright (c) 2026 PorisRora\n"
             "Emberfall original code: GPL-2.0-only.\n"
+            "The C++ core and the Rust glue layer (crates/: JNI shims, safe FFI\n"
+            "wrappers, wgpu renderer) are Emberfall original code under the same\n"
+            "license; third-party Rust crates are listed in rust-licenses.txt.\n"
             "Source and build instructions: https://github.com/PorisRora/SystemNNN-Emberfall\n",
             encoding="utf-8")
         linked = "statically linked into libsystemnnn.so" if linkage == "static" else "dynamically linked"

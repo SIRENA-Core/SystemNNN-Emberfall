@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from xml.etree import ElementTree
 
 from build_player import (
     ANDROID, FFMPEG_SOURCE, MOVIE_CODEC_LIBS, OUTPUT, PACKAGE, PLAYER, ROOT, apk_filename, run,
+    resolve_android_jar, resolve_build_tools, resolve_jdk_tools, resolve_sdk,
 )
 
 HOST = ANDROID / "tyn"
@@ -19,7 +21,8 @@ PACKAGE_PATH = Path(*PACKAGE.split("."))
 ABI = "arm64-v8a"
 PLAYER_LIBRARY = "libsystemnnn.so"
 PUBLIC_ROOTS = (".gitattributes", ".gitignore", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE*",
-                "assets", "core", "platform")
+                "assets", "core", "platform", "Cargo.toml", "Cargo.lock", "crates", ".cargo",
+                "docs", "rust-toolchain.toml", "deny.toml")
 
 
 def verify_apk(apk, application_id, version, code, build_tools, java):
@@ -62,8 +65,15 @@ def export_apk(apk, engine, linkage):
                 if Path(filename).name != filename or (license_dir / filename).exists():
                     raise RuntimeError(f"Unexpected APK license asset: {name}")
                 (license_dir / filename).write_bytes(packaged.read(name))
+        # APKs built before the Rust license manifest was embedded lack
+        # rust-licenses.txt; regenerate it from the current workspace/lock so
+        # the exported overlay still carries the Rust third-party notices.
+        rust_licenses = license_dir / "rust-licenses.txt"
+        if not rust_licenses.is_file():
+            run([sys.executable, ANDROID / "gen_rust_licenses.py", "--output", rust_licenses])
         for filename in ("ffmpeg-lgpl-2.1.txt", "ffmpeg-source.txt", "libpng.txt", "zlib.txt",
-                         "VNTranslationTools-MIT.txt", "stb_image.txt", "stb_vorbis.txt"):
+                         "VNTranslationTools-MIT.txt", "stb_image.txt", "stb_vorbis.txt",
+                         "rust-licenses.txt"):
             if not (license_dir / filename).is_file():
                 raise RuntimeError(f"Missing APK license asset: {filename}")
     return native_dir / PLAYER_LIBRARY
@@ -164,6 +174,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layout", choices=("split", "single"), default="split",
                         help="export the matching APK's split or single-library layout")
+    parser.add_argument("--apk", type=Path,
+                        help="signed player APK to export (default: the versioned APK for --layout)")
     args = parser.parse_args()
     linkage = "static" if args.layout == "single" else "shared"
     namespace = "{http://schemas.android.com/apk/res/android}"
@@ -176,16 +188,18 @@ def main():
     output = OUTPUT.resolve()
     if not output.is_relative_to(ROOT) or not output.is_dir():
         raise RuntimeError(f"Expected the existing build output directory inside the checkout: {OUTPUT}")
-    apk = output / apk_filename(version, linkage)
+    apk = (args.apk.expanduser() if args.apk else output / apk_filename(version, linkage))
+    if not apk.is_absolute():
+        apk = Path.cwd() / apk
+    apk = apk.resolve()
     ffmpeg = output / FFMPEG_SOURCE
     if not apk.is_file() or not ffmpeg.is_file():
-        raise RuntimeError(f"Expected {apk.name} and {ffmpeg.name} in {output}")
-    local = Path(os.getenv("LOCALAPPDATA", Path.home())) / "CodexTools/SystemNNN-M"
-    sdk = Path(os.getenv("ANDROID_SDK_ROOT") or local / "android-sdk")
-    java_home = Path(os.getenv("JAVA_HOME") or Path.home() / ".gradle/jdks/eclipse_adoptium-17-amd64-windows.2")
-    suffix = ".exe" if os.name == "nt" else ""
-    verify_apk(apk, manifest.attrib["package"], version, code,
-               sdk / "build-tools/36.0.0", java_home / "bin" / f"java{suffix}")
+        raise RuntimeError(f"Expected the signed APK and FFmpeg source archive: {apk} / {ffmpeg}")
+    sdk = resolve_sdk()
+    build_tools = resolve_build_tools(sdk)
+    android_jar = resolve_android_jar(sdk)
+    jdk = resolve_jdk_tools()
+    verify_apk(apk, manifest.attrib["package"], version, code, build_tools, jdk["java"])
     with tempfile.TemporaryDirectory(prefix="package-tyn-", dir=output) as temp:
         scratch = Path(temp)
         directory = scratch / name
@@ -199,8 +213,7 @@ def main():
         shutil.copyfile(ffmpeg, codec_dir / ffmpeg.name)
         shutil.copyfile(ANDROID / "build_movie_codec.sh", codec_dir / "build_movie_codec.sh")
         export_public_source(directory / "source")
-        check_java(java_dir, java_home / "bin" / f"javac{suffix}", sdk / "platforms/android-36/android.jar",
-                   library, scratch)
+        check_java(java_dir, jdk["javac"], android_jar, library, scratch)
         archive = scratch / f"{directory.name}.zip"
         write_archive(directory, archive)
         publish(directory, archive, output)
