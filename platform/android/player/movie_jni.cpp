@@ -200,7 +200,11 @@ void failure(JNIEnv* env, const std::exception& error) {
 }
 } // namespace
 
+#ifdef EF_LEGACY_JNI
+#define MOVIE(name) ef_legacy_MoviePlayback_##name
+#else
 #define MOVIE(name) Java_com_tyranor_runtime_systemnnn_MoviePlayback_##name
+#endif
 
 extern "C" JNIEXPORT jlong JNICALL MOVIE(open)(JNIEnv* env, jclass, jbyteArray path, jobject surface) {
     try {

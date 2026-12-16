@@ -1,8 +1,15 @@
-//! Phase 0 Android smoke cdylib (`libsystemnnn.so`).
+//! Android `libsystemnnn.so` cdylib.
 //!
-//! Exports two thin JNI shims used by `platform/ffi/smoke` to prove the
-//! Rust cdylib -> C++ static library -> static C++ runtime link chain works on
-//! arm64-v8a (D11 go/no-go gate). All panics are caught at the JNI boundary.
+//! Phase 0 exported two thin JNI shims used by `platform/ffi/smoke` to prove
+//! the Rust cdylib -> C++ static library -> static C++ runtime link chain works
+//! on arm64-v8a (D11 go/no-go gate).
+//!
+//! Phase 2a adds the full set of Java-declared
+//! `Java_com_tyranor_runtime_systemnnn_*` JNI symbols as generated thin
+//! trampolines (`legacy_trampolines.rs`) that forward unchanged to the legacy
+//! C++ JNI implementation compiled with `EF_LEGACY_JNI` (`ef_legacy_*`).
+//! Presentation still goes through the legacy C++ software path.
+//! All panics are caught at the JNI boundary.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -10,6 +17,8 @@ use std::path::Path;
 use emberfall::Runtime;
 use jni::objects::{JClass, JString};
 use jni::{EnvUnowned, Outcome};
+
+pub mod legacy_trampolines;
 
 /// Returned when a panic or JNI string conversion failure is caught.
 const FAILURE: i32 = -1;

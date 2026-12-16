@@ -290,7 +290,11 @@ emberfall::scene::Wait step_title(Player& p,std::optional<unsigned> elapsed_ms={
 }
 }
 #define API extern "C" JNIEXPORT
+#ifdef EF_LEGACY_JNI
+#define FN(name) ef_legacy_NativeGame_##name
+#else
 #define FN(name) Java_com_tyranor_runtime_systemnnn_NativeGame_##name
+#endif
 
 namespace {
 using RuntimeRef=GameSession::RuntimeRef;

@@ -217,7 +217,11 @@ void present(Preview& p){
 }
 }
 #define API extern "C" JNIEXPORT
+#ifdef EF_LEGACY_JNI
+#define FN(n) ef_legacy_NativeUiPreview_##n
+#else
 #define FN(n) Java_com_tyranor_runtime_systemnnn_NativeUiPreview_##n
+#endif
 API jlong JNICALL FN(create)(JNIEnv* env,jclass,jbyteArray path,jlong runtime,jlong asset_peer){
     try{
         const auto root=raw(env,path,32768);

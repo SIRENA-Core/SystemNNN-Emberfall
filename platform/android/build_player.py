@@ -32,12 +32,13 @@ DEFAULT_SIGN_ALIAS = "emberfall"
 LEGACY_SIGN_ALIAS = "emberfall-debug"
 WINDOWS = os.name == "nt"
 
-def apk_filename(version, linkage):
+def apk_filename(version, linkage, native_mode="cxx"):
     suffix = "-single" if linkage == "static" else ""
-    return f"SystemNNN-Emberfall-{version}{suffix}-arm64.apk"
+    rust = "-rust" if native_mode == "rust" else ""
+    return f"SystemNNN-Emberfall-{version}{rust}{suffix}-arm64.apk"
 
-def run(args, cwd=None):
-    subprocess.run([str(arg) for arg in args], cwd=cwd, check=True)
+def run(args, cwd=None, env=None):
+    subprocess.run([str(arg) for arg in args], cwd=cwd, env=env, check=True)
 
 def linux(path):
     return Path("/mnt") / path.drive[0].lower() / path.as_posix()[3:]
@@ -92,6 +93,34 @@ def prepare_movie_codec(linkage, ndk, wsl=None):
     else:
         run(["bash", ANDROID / "build_movie_codec.sh", archive, ndk, codec, linkage])
     return codec
+
+def build_rust_native(native, sdk, ndk, codec):
+    """Build libsystemnnn.so from the Rust cdylib (Phase 2, `--native rust`)."""
+    if WINDOWS:
+        raise SystemExit("error: --native rust requires a non-Windows host (cargo-ndk)")
+    cargo = os.getenv("CARGO") or shutil.which("cargo")
+    if not cargo:
+        raise SystemExit("error: cargo not found on PATH; install Rust 1.96 and cargo-ndk")
+    env = os.environ.copy()
+    env["ANDROID_HOME"] = str(sdk)
+    env["ANDROID_SDK_ROOT"] = str(sdk)
+    env["ANDROID_NDK_HOME"] = str(ndk)
+    env["ANDROID_NDK_ROOT"] = str(ndk)
+    env["NDK_HOME"] = str(ndk)
+    env["EMBERFALL_MOVIE_CODEC_ROOT"] = str(codec)
+    probe = subprocess.run([str(cargo), "ndk", "--version"], capture_output=True, text=True)
+    if probe.returncode != 0:
+        raise SystemExit(
+            "error: cargo-ndk is required for --native rust; install it with `cargo install cargo-ndk`"
+            + (f" ({probe.stderr.strip()})" if probe.stderr.strip() else "")
+        )
+    run([cargo, "ndk", "-t", "arm64-v8a", "-P", "26", "build", "--locked", "--release",
+         "-p", "emberfall-android"], cwd=ROOT, env=env)
+    built = ROOT / "target/aarch64-linux-android/release/libsystemnnn.so"
+    if not built.is_file():
+        raise SystemExit(f"error: Rust cdylib not found at {built}")
+    native.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(built, native / "libsystemnnn.so")
 
 def version_numbers(name):
     return tuple(int(part) for part in re.findall(r"\d+", name))
@@ -305,9 +334,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--movie-codec-linkage", choices=("shared", "static"), default="shared",
                         help="link FFmpeg as separate shared libraries or embed it in libsystemnnn.so")
+    parser.add_argument("--native", choices=("cxx", "rust"), default="cxx",
+                        help="produce libsystemnnn.so with the baseline C++ JNI (cxx) or the Rust cdylib (rust)")
     parser.add_argument("--output", type=Path, help="override the versioned APK output path")
     args = parser.parse_args()
     linkage = args.movie_codec_linkage
+    native_mode = args.native
+    if native_mode == "rust" and linkage != "shared":
+        raise SystemExit("error: --native rust currently supports --movie-codec-linkage shared only")
     OUTPUT.mkdir(parents=True, exist_ok=True)
 
     local = None
@@ -341,21 +375,26 @@ def main():
             raise SystemExit(f"error: required Android build-tool file not found: {path}")
 
     codec = prepare_movie_codec(linkage, ndk, wsl)
-    native = OUTPUT / "native-arm64"
-    if WINDOWS:
-        run(wsl + ["cmake", "-S", linux(PLAYER).as_posix(), "-B", linux(native).as_posix(),
-                   "-DCMAKE_TOOLCHAIN_FILE=" + ndk + "/build/cmake/android.toolchain.cmake",
-                   "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26",
-                   "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
-                   "-DMOVIE_CODEC_ROOT=" + linux(codec).as_posix(), "-DMOVIE_CODEC_LINKAGE=" + linkage])
-        run(wsl + ["cmake", "--build", linux(native).as_posix(), "--parallel", "6", "--target", "systemnnn"])
+    print(f"native mode: {native_mode}", flush=True)
+    if native_mode == "rust":
+        native = OUTPUT / "rust-arm64"
+        build_rust_native(native, sdk, ndk_path, codec)
     else:
-        run([cmake, "-S", PLAYER, "-B", native,
-             "-DCMAKE_TOOLCHAIN_FILE=" + str(ndk_path / "build/cmake/android.toolchain.cmake"),
-             "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26",
-             "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
-             "-DMOVIE_CODEC_ROOT=" + str(codec), "-DMOVIE_CODEC_LINKAGE=" + linkage])
-        run([cmake, "--build", native, "--parallel", "6", "--target", "systemnnn"])
+        native = OUTPUT / "native-arm64"
+        if WINDOWS:
+            run(wsl + ["cmake", "-S", linux(PLAYER).as_posix(), "-B", linux(native).as_posix(),
+                       "-DCMAKE_TOOLCHAIN_FILE=" + ndk + "/build/cmake/android.toolchain.cmake",
+                       "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26",
+                       "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
+                       "-DMOVIE_CODEC_ROOT=" + linux(codec).as_posix(), "-DMOVIE_CODEC_LINKAGE=" + linkage])
+            run(wsl + ["cmake", "--build", linux(native).as_posix(), "--parallel", "6", "--target", "systemnnn"])
+        else:
+            run([cmake, "-S", PLAYER, "-B", native,
+                 "-DCMAKE_TOOLCHAIN_FILE=" + str(ndk_path / "build/cmake/android.toolchain.cmake"),
+                 "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-26",
+                 "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release",
+                 "-DMOVIE_CODEC_ROOT=" + str(codec), "-DMOVIE_CODEC_LINKAGE=" + linkage])
+            run([cmake, "--build", native, "--parallel", "6", "--target", "systemnnn"])
 
     if WINDOWS:
         local.mkdir(parents=True, exist_ok=True)
@@ -435,7 +474,7 @@ def main():
                       "--v1-signing-enabled", "false", "--out", "signed.apk", "aligned.apk"], stage)
         run(signer + ["verify", "--verbose", "signed.apk"], stage)
         run([zipalign, "-c", "-P", "16", "4", "signed.apk"], stage)
-        final = (args.output or OUTPUT / apk_filename(version, linkage)).resolve()
+        final = (args.output or OUTPUT / apk_filename(version, linkage, native_mode)).resolve()
         final.parent.mkdir(parents=True, exist_ok=True)
         pending = final.with_suffix(".tmp")
         shutil.copyfile(stage / "signed.apk", pending)

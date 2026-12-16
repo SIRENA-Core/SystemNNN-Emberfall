@@ -30,3 +30,40 @@ if(EMBERFALL_FFI_BUILD_SMOKE)
     set_target_properties(emberfall-ffi-header-smoke PROPERTIES
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 endif()
+
+# Phase 2: legacy C++ JNI implementation (player/ui_preview/movie) compiled with
+# internalised `ef_legacy_*` entry points. The Rust cdylib links this archive
+# and exports the public `Java_com_tyranor_runtime_systemnnn_*` trampolines.
+# Off by default so host builds and the baseline C++ `systemnnn` target are
+# unaffected.
+option(EMBERFALL_ANDROID_LEGACY_JNI "Build the legacy C++ JNI static library for the Rust Android cdylib" OFF)
+set(EMBERFALL_MOVIE_CODEC_ROOT "" CACHE PATH "FFmpeg root containing include/ and lib/ (required for EMBERFALL_ANDROID_LEGACY_JNI)")
+if(EMBERFALL_ANDROID_LEGACY_JNI)
+    if(EMBERFALL_MOVIE_CODEC_ROOT STREQUAL "")
+        message(FATAL_ERROR
+            "EMBERFALL_ANDROID_LEGACY_JNI=ON requires EMBERFALL_MOVIE_CODEC_ROOT=<FFmpeg root with include/ and lib/>")
+    endif()
+    if(NOT EXISTS "${EMBERFALL_MOVIE_CODEC_ROOT}/include/libavcodec/avcodec.h")
+        message(FATAL_ERROR
+            "EMBERFALL_MOVIE_CODEC_ROOT=${EMBERFALL_MOVIE_CODEC_ROOT} does not contain include/libavcodec/avcodec.h; "
+            "run platform/android/build_player.py or point it at the FFmpeg 8.1.3 arm64 prefix")
+    endif()
+    set(EMBERFALL_PLAYER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../android/player")
+    add_library(emberfall-legacy-jni STATIC
+        "${EMBERFALL_PLAYER_SOURCE_DIR}/player_jni.cpp"
+        "${EMBERFALL_PLAYER_SOURCE_DIR}/ui_preview_jni.cpp"
+        "${EMBERFALL_PLAYER_SOURCE_DIR}/movie_jni.cpp"
+    )
+    target_compile_features(emberfall-legacy-jni PRIVATE cxx_std_17)
+    target_compile_definitions(emberfall-legacy-jni PRIVATE EF_LEGACY_JNI=1)
+    set_target_properties(emberfall-legacy-jni PROPERTIES
+        CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(emberfall-legacy-jni PRIVATE
+        "${EMBERFALL_PLAYER_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scene/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../render/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../core/include"
+        "${EMBERFALL_MOVIE_CODEC_ROOT}/include"
+    )
+    target_link_libraries(emberfall-legacy-jni PRIVATE emberfall-scene android jnigraphics log)
+endif()
