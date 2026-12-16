@@ -1,20 +1,32 @@
-//! Android wgpu presenter (Phase 2b).
+//! Android wgpu presenter (Phase 2b full-frame + Phase 3 story composition).
 //!
 //! The legacy C++ engine composes the frame into an RGB8 `render::Surface`
-//! and calls [`ef_android_wgpu_present`] from the game worker thread while the
-//! `SurfaceBinding` lock is held. On success (return 1) C++ skips the
-//! `ANativeWindow_lock` / `unlockAndPost` software copy; on any failure
-//! (return 0) C++ falls back to the software path for that frame, so the
-//! screen is never left black.
+//! and either hands the whole frame to [`ef_android_wgpu_present`] or, for the
+//! single-pass story path, hands the GPU-ready scene base plus the
+//! premultiplied message plane / display-only floating plane to
+//! [`ef_android_wgpu_present_story`]. On success (return 1) C++ skips the
+//! software presentation; on any failure (return 0) C++ falls back to the
+//! software path for that frame, so the screen is never left black.
+//!
+//! Phase 3 story path:
+//! - scene RGB8 -> RGBA8 (reusing the Phase 2b conversion/upload);
+//! - message / floating planes uploaded as `Rgba8Unorm` textures and cached by
+//!   `plane_revision` + dimensions + presence flags (unchanged frames skip the
+//!   upload);
+//! - clean texture (`Rgba8Unorm`, render attachment + bind + copy source) =
+//!   scene ⊕ plane, display = clean ⊕ floating to the swap chain;
+//! - the clean texture of the last successfully presented story frame is kept
+//!   for `ef_android_gpu_readback_clean` (thumbnail RTT readback).
 //!
 //! Threading: `createSurface` runs on the Java UI thread, `present` on the
 //! game worker thread and `releaseSurface` on the UI thread. C++ serializes
 //! window operations through `SurfaceBinding::submit`, and every export here
 //! additionally takes a global `Mutex`. The wgpu `Instance`/`Adapter`/
 //! `Device`/`Queue` are created lazily on the first presented frame (never in
-//! `JNI_OnLoad`), and per-window state (`Surface`, pipeline, source texture)
-//! is dropped in [`ef_android_wgpu_release`] *before* C++ releases the
-//! `ANativeWindow`, satisfying the `create_surface_unsafe` safety contract.
+//! `JNI_OnLoad`), and per-window state (`Surface`, pipeline, source texture,
+//! plane cache, clean texture) is dropped in [`ef_android_wgpu_release`]
+//! *before* C++ releases the `ANativeWindow`, satisfying the
+//! `create_surface_unsafe` safety contract.
 
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,6 +38,7 @@ use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
 
+use crate::compose;
 use crate::{rgb8_to_rgba8, MAX_FRAME_DIMENSION};
 
 const LOG_TAG: &[u8] = b"EmberfallGpu\0";
@@ -83,7 +96,45 @@ struct SourceTexture {
     width: u32,
     height: u32,
     texture: wgpu::Texture,
+    view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+}
+
+/// Cached message / floating plane textures keyed by revision and geometry.
+enum PlaneImageView {
+    Owned {
+        #[allow(dead_code)]
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    },
+    Dummy,
+}
+
+impl PlaneImageView {
+    fn view<'a>(&'a self, dummy: &'a wgpu::TextureView) -> &'a wgpu::TextureView {
+        match self {
+            Self::Owned { view, .. } => view,
+            Self::Dummy => dummy,
+        }
+    }
+}
+
+struct PlaneCache {
+    width: u32,
+    height: u32,
+    revision: u64,
+    has_plane: bool,
+    has_floating: bool,
+    plane: PlaneImageView,
+    floating: PlaneImageView,
+}
+
+/// Offscreen clean frame of the story path (`scene ⊕ plane`).
+struct CleanTarget {
+    width: u32,
+    height: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 /// State bound to one `ANativeWindow` pointer.
@@ -97,12 +148,35 @@ struct WindowSurface {
     source: Option<SourceTexture>,
     /// Reused RGB8 -> RGBA8 conversion buffer.
     rgba: Vec<u8>,
+    compose_layout: wgpu::BindGroupLayout,
+    compose_clean_pipeline: wgpu::RenderPipeline,
+    compose_display_pipeline: wgpu::RenderPipeline,
+    clean_params: wgpu::Buffer,
+    display_params: wgpu::Buffer,
+    #[allow(dead_code)]
+    dummy_texture: wgpu::Texture,
+    dummy_view: wgpu::TextureView,
+    clean: Option<CleanTarget>,
+    plane: Option<PlaneCache>,
+    /// Set when the last successfully presented frame was a story GPU clean
+    /// frame; cleared by any other present attempt, window switch or release.
+    clean_valid: bool,
+}
+
+struct StoryOutcome {
+    plane_uploaded: bool,
+    plane_reused: bool,
 }
 
 struct Stats {
     frames: u64,
     total_present_ns: u128,
     failures: u64,
+    story_gpu: u64,
+    legacy: u64,
+    plane_uploads: u64,
+    plane_reused: u64,
+    readbacks: u64,
 }
 
 impl Stats {
@@ -111,6 +185,11 @@ impl Stats {
             frames: 0,
             total_present_ns: 0,
             failures: 0,
+            story_gpu: 0,
+            legacy: 0,
+            plane_uploads: 0,
+            plane_reused: 0,
+            readbacks: 0,
         }
     }
 
@@ -145,9 +224,36 @@ impl Presenter {
         }
     }
 
-    fn present(&mut self, window: *mut c_void, rgb: &[u8], width: u32, height: u32) -> i32 {
+    fn log_stats(&self, last_ns: u128) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let stats = &self.stats;
+        let frames = stats.frames;
+        let average_us = stats.total_present_ns / (frames as u128 * 1_000);
+        android_log::write(
+            LOG_INFO,
+            &format!(
+                "present frames={frames} avg_us={average_us} last_us={} extent={}x{} format={:?} failures={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={}",
+                last_ns / 1_000,
+                active.config.width,
+                active.config.height,
+                active.config.format,
+                stats.failures,
+                stats.story_gpu,
+                stats.legacy,
+                stats.plane_uploads,
+                stats.plane_reused,
+                stats.readbacks,
+            ),
+        );
+    }
+
+    /// Lazily creates the device and binds (or rebinds) the per-window state.
+    /// Returns false when GPU presentation is unavailable for this frame.
+    fn ensure_active(&mut self, window: *mut c_void, width: u32, height: u32) -> bool {
         if self.disabled {
-            return 0;
+            return false;
         }
         let window_addr = window as usize;
 
@@ -156,6 +262,7 @@ impl Presenter {
                 Ok((core, active)) => {
                     self.core = Some(core);
                     self.active = Some(active);
+                    true
                 }
                 Err(error) => {
                     self.disabled = true;
@@ -165,7 +272,7 @@ impl Presenter {
                             "init failed; GPU presenter disabled, software path remains active: {error}"
                         ),
                     );
-                    return 0;
+                    false
                 }
             }
         } else if self.active.as_ref().map(|state| state.window) != Some(window_addr) {
@@ -178,49 +285,179 @@ impl Presenter {
                     .and_then(|surface| build_window_surface(core, surface, window, width, height))
             };
             match outcome {
-                Ok(state) => self.active = Some(state),
+                Ok(state) => {
+                    self.active = Some(state);
+                    true
+                }
                 Err(error) => {
                     self.stats.record_failure(&format!(
                         "surface init failed for window {window_addr:#x}: {error}"
                     ));
-                    return 0;
+                    false
                 }
             }
+        } else {
+            true
+        }
+    }
+
+    fn present(&mut self, window: *mut c_void, rgb: &[u8], width: u32, height: u32) -> i32 {
+        if !self.ensure_active(window, width, height) {
+            return 0;
         }
 
         let started = Instant::now();
         let outcome = {
             let core = self.core.as_ref().expect("core initialized");
             let active = self.active.as_mut().expect("surface initialized");
+            // A legacy full-frame present replaces whatever the previous
+            // story clean texture held on screen.
+            active.clean_valid = false;
             active.present_frame(&core.device, &core.queue, rgb, width, height)
         };
         match outcome {
             Ok(()) => {
                 let elapsed_ns = started.elapsed().as_nanos();
                 self.stats.frames += 1;
+                self.stats.legacy += 1;
                 self.stats.total_present_ns += elapsed_ns;
                 if self.stats.frames % FRAME_LOG_INTERVAL == 0 {
-                    let frames = self.stats.frames;
-                    let average_us = self.stats.total_present_ns / (frames as u128 * 1_000);
-                    let failures = self.stats.failures;
-                    if let Some(active) = self.active.as_ref() {
-                        android_log::write(
-                            LOG_INFO,
-                            &format!(
-                                "present frames={frames} avg_us={average_us} last_us={} extent={}x{} format={:?} failures={failures}",
-                                elapsed_ns / 1_000,
-                                active.config.width,
-                                active.config.height,
-                                active.config.format,
-                            ),
-                        );
-                    }
+                    self.log_stats(elapsed_ns);
                 }
                 1
             }
             Err(error) => {
                 self.stats
                     .record_failure(&format!("present failed: {error}"));
+                0
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn present_story(
+        &mut self,
+        window: *mut c_void,
+        scene: &[u8],
+        width: u32,
+        height: u32,
+        plane: Option<&[u8]>,
+        has_plane: bool,
+        floating: Option<&[u8]>,
+        plane_revision: u64,
+    ) -> i32 {
+        if !self.ensure_active(window, width, height) {
+            return 0;
+        }
+
+        let started = Instant::now();
+        let outcome = {
+            let core = self.core.as_ref().expect("core initialized");
+            let active = self.active.as_mut().expect("surface initialized");
+            active.present_story(
+                &core.device,
+                &core.queue,
+                scene,
+                width,
+                height,
+                plane,
+                has_plane,
+                floating,
+                plane_revision,
+            )
+        };
+        match outcome {
+            Ok(info) => {
+                let elapsed_ns = started.elapsed().as_nanos();
+                self.stats.frames += 1;
+                self.stats.story_gpu += 1;
+                if info.plane_uploaded {
+                    self.stats.plane_uploads += 1;
+                }
+                if info.plane_reused {
+                    self.stats.plane_reused += 1;
+                }
+                self.stats.total_present_ns += elapsed_ns;
+                if self.stats.frames % FRAME_LOG_INTERVAL == 0 {
+                    self.log_stats(elapsed_ns);
+                }
+                1
+            }
+            Err(error) => {
+                if let Some(active) = self.active.as_mut() {
+                    active.clean_valid = false;
+                }
+                self.stats
+                    .record_failure(&format!("story present failed: {error}"));
+                0
+            }
+        }
+    }
+
+    fn readback_clean(
+        &mut self,
+        out_rgb: *mut u8,
+        len: usize,
+        out_width: *mut u32,
+        out_height: *mut u32,
+    ) -> i32 {
+        // SAFETY: out pointers are either null or valid caller output slots.
+        unsafe {
+            if !out_width.is_null() {
+                *out_width = 0;
+            }
+            if !out_height.is_null() {
+                *out_height = 0;
+            }
+        }
+        let result: Result<Vec<u8>, String> = {
+            let Some(core) = self.core.as_ref() else {
+                return 0;
+            };
+            let Some(active) = self.active.as_ref() else {
+                return 0;
+            };
+            if !active.clean_valid {
+                return 0;
+            }
+            let Some(clean) = active.clean.as_ref() else {
+                return 0;
+            };
+            let width = clean.width;
+            let height = clean.height;
+            unsafe {
+                if !out_width.is_null() {
+                    *out_width = width;
+                }
+                if !out_height.is_null() {
+                    *out_height = height;
+                }
+            }
+            let Some(need) = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|pixels| pixels.checked_mul(3))
+            else {
+                return 0;
+            };
+            if out_rgb.is_null() || len < need {
+                return 0;
+            }
+            readback_texture_rgb(&core.device, &core.queue, &clean.texture, width, height)
+        };
+        match result {
+            Ok(rgb) => {
+                let need = rgb.len();
+                // SAFETY: capacity was checked above (len >= width*height*3)
+                // and rgb has exactly that length.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(rgb.as_ptr(), out_rgb, need);
+                }
+                self.stats.readbacks += 1;
+                1
+            }
+            Err(error) => {
+                self.stats
+                    .record_failure(&format!("clean readback failed: {error}"));
                 0
             }
         }
@@ -240,8 +477,13 @@ impl Presenter {
             android_log::write(
                 LOG_INFO,
                 &format!(
-                    "released window={addr:#x} total_frames={}",
-                    self.stats.frames
+                    "released window={addr:#x} total_frames={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={}",
+                    self.stats.frames,
+                    self.stats.story_gpu,
+                    self.stats.legacy,
+                    self.stats.plane_uploads,
+                    self.stats.plane_reused,
+                    self.stats.readbacks,
                 ),
             );
         }
@@ -306,8 +548,13 @@ fn lock_state() -> std::sync::MutexGuard<'static, Presenter> {
 /// `JNI_OnLoad` via `emberfall_gpu::link_anchor`).
 pub fn anchor() {
     let present: unsafe fn(*mut c_void, *const u8, u32, u32) -> i32 = present_frame_ffi;
+    let present_story: unsafe fn(*mut c_void, u32, u32, *const u8, *const u8, u32, *const u8, u64) -> i32 =
+        present_story_ffi;
+    let readback: unsafe fn(*mut u8, usize, *mut u32, *mut u32) -> i32 = readback_clean_ffi;
     let release: unsafe fn(*mut c_void) = release_surface_ffi;
     std::hint::black_box(present);
+    std::hint::black_box(present_story);
+    std::hint::black_box(readback);
     std::hint::black_box(release);
 }
 
@@ -335,6 +582,81 @@ pub unsafe fn present_frame_ffi(
         Ok(value) => value,
         Err(_) => {
             android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present");
+            0
+        }
+    }
+}
+
+/// Phase 3 story composition entry: renders `clean = scene ⊕ plane` offscreen
+/// and `display = clean ⊕ floating` to the swap chain.
+///
+/// `scene_rgb` is `width * height * 3` opaque RGB bytes. When `has_plane` is
+/// nonzero `plane_rgba` must point to `width * height * 4` premultiplied RGBA
+/// bytes. `floating_rgba`, when non-null, points to `width * height * 4`
+/// premultiplied RGBA bytes presented on top of the clean frame only.
+/// `plane_revision` caches the uploaded plane/floating textures; a different
+/// revision, size or presence flag re-uploads them.
+///
+/// Returns 1 when the frame was submitted, 0 to fall back to the software path.
+///
+/// # Safety
+/// The pointers must be valid for the duration of the call as described above.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn present_story_ffi(
+    window: *mut c_void,
+    width: u32,
+    height: u32,
+    scene_rgb: *const u8,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        present_story_entry(
+            window,
+            width,
+            height,
+            scene_rgb,
+            plane_rgba,
+            has_plane,
+            floating_rgba,
+            plane_revision,
+        )
+    })) {
+        Ok(value) => value,
+        Err(_) => {
+            android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present_story");
+            0
+        }
+    }
+}
+
+/// Copies the clean texture of the last successfully presented story frame
+/// back as tightly packed RGB8 (`width * height * 3` bytes).
+///
+/// Returns 1 on success. When the clean texture is valid but `len` is smaller
+/// than required (or `out_rgb` is null), returns 0 and still writes
+/// `out_width`/`out_height` so callers can probe the size first. Returns 0
+/// with zeroed dimensions when no story GPU clean frame is current or on any
+/// failure.
+///
+/// # Safety
+/// `out_rgb` must point to `len` writable bytes when non-null; `out_width` and
+/// `out_height` must be null or valid `u32` outputs.
+pub unsafe fn readback_clean_ffi(
+    out_rgb: *mut u8,
+    len: usize,
+    out_width: *mut u32,
+    out_height: *mut u32,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let mut state = lock_state();
+        state.readback_clean(out_rgb, len, out_width, out_height)
+    })) {
+        Ok(value) => value,
+        Err(_) => {
+            android_log::write(LOG_ERROR, "panic caught in ef_android_gpu_readback_clean");
             0
         }
     }
@@ -379,6 +701,65 @@ fn present_entry(window: *mut c_void, rgb: *const u8, width: u32, height: u32) -
     let frame = unsafe { std::slice::from_raw_parts(rgb, byte_len) };
     let mut state = lock_state();
     state.present(window, frame, width, height)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn present_story_entry(
+    window: *mut c_void,
+    width: u32,
+    height: u32,
+    scene_rgb: *const u8,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    if window.is_null()
+        || scene_rgb.is_null()
+        || width == 0
+        || height == 0
+        || width > MAX_FRAME_DIMENSION
+        || height > MAX_FRAME_DIMENSION
+    {
+        return 0;
+    }
+    let Some(pixels) = (width as usize).checked_mul(height as usize) else {
+        return 0;
+    };
+    let Some(scene_len) = pixels.checked_mul(3) else {
+        return 0;
+    };
+    let Some(rgba_len) = pixels.checked_mul(4) else {
+        return 0;
+    };
+    let plane = if has_plane != 0 {
+        if plane_rgba.is_null() {
+            return 0;
+        }
+        // SAFETY: caller guarantees `width * height * 4` readable bytes.
+        Some(unsafe { std::slice::from_raw_parts(plane_rgba, rgba_len) })
+    } else {
+        None
+    };
+    let floating = if floating_rgba.is_null() {
+        None
+    } else {
+        // SAFETY: caller guarantees `width * height * 4` readable bytes.
+        Some(unsafe { std::slice::from_raw_parts(floating_rgba, rgba_len) })
+    };
+    // SAFETY: caller guarantees `width * height * 3` readable bytes.
+    let scene = unsafe { std::slice::from_raw_parts(scene_rgb, scene_len) };
+    let mut state = lock_state();
+    state.present_story(
+        window,
+        scene,
+        width,
+        height,
+        plane,
+        has_plane != 0,
+        floating,
+        plane_revision,
+    )
 }
 
 fn create_surface(
@@ -501,6 +882,27 @@ fn build_window_surface(
     });
     let pipeline = create_pipeline(&core.device, &layout, format);
 
+    let compose_layout = compose::create_compose_bind_group_layout(&core.device);
+    let compose_clean_pipeline = compose::create_compose_pipeline(
+        &core.device,
+        &compose_layout,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let compose_display_pipeline =
+        compose::create_compose_pipeline(&core.device, &compose_layout, format);
+    let clean_params = create_params_buffer(&core.device);
+    let display_params = create_params_buffer(&core.device);
+    let dummy_texture = create_rgba_texture(
+        &core.device,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        1,
+        1,
+        "emberfall-compose-dummy",
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    upload_rgba8(&core.queue, &dummy_texture, &[0, 0, 0, 0], 1, 1);
+    let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
     android_log::write(
         LOG_INFO,
         &format!(
@@ -526,7 +928,154 @@ fn build_window_surface(
         sampler,
         source: None,
         rgba: Vec::new(),
+        compose_layout,
+        compose_clean_pipeline,
+        compose_display_pipeline,
+        clean_params,
+        display_params,
+        dummy_texture,
+        dummy_view,
+        clean: None,
+        plane: None,
+        clean_valid: false,
     })
+}
+
+fn create_params_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("emberfall-compose-params"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn create_rgba_texture(
+    device: &wgpu::Device,
+    usage: wgpu::TextureUsages,
+    width: u32,
+    height: u32,
+    label: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn upload_rgba8(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8], width: u32, height: u32) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn readback_texture_rgb(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || width > MAX_FRAME_DIMENSION || height > MAX_FRAME_DIMENSION {
+        return Err("invalid clean texture dimensions".to_string());
+    }
+    let bytes_per_row = width
+        .checked_mul(4)
+        .ok_or_else(|| "row byte count overflow".to_string())?;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded = bytes_per_row
+        .div_ceil(align)
+        .checked_mul(align)
+        .ok_or_else(|| "padded row byte count overflow".to_string())?;
+    let buffer_size = (padded as u64)
+        .checked_mul(height as u64)
+        .ok_or_else(|| "readback buffer size overflow".to_string())?;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("emberfall-clean-readback"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("emberfall-clean-readback-encoder"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| format!("poll: {error:?}"))?;
+    receiver
+        .recv()
+        .map_err(|_| "map callback dropped".to_string())?
+        .map_err(|_| "buffer map failed".to_string())?;
+    let view = slice
+        .get_mapped_range()
+        .map_err(|error| format!("mapped range: {error:?}"))?;
+    let row_bytes = width as usize * 4;
+    let mut rgb = vec![0u8; width as usize * height as usize * 3];
+    for y in 0..height as usize {
+        let row = &view[y * padded as usize..y * padded as usize + row_bytes];
+        let dst = &mut rgb[y * width as usize * 3..(y + 1) * width as usize * 3];
+        for (pixel, out) in row.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+            out.copy_from_slice(&pixel[..3]);
+        }
+    }
+    drop(view);
+    buffer.unmap();
+    Ok(rgb)
 }
 
 const PRESENT_SHADER: &str = r#"
@@ -641,26 +1190,25 @@ fn create_source_texture(
             },
         ],
     });
-    drop(view);
     SourceTexture {
         width,
         height,
         texture,
+        view,
         bind_group,
     }
 }
 
 impl WindowSurface {
-    fn present_frame(
+    fn upload_source(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         rgb: &[u8],
         width: u32,
         height: u32,
-    ) -> Result<(), String> {
+    ) {
         rgb8_to_rgba8(rgb, width, height, &mut self.rgba);
-
         let needs_source = match self.source.as_ref() {
             Some(source) => source.width != width || source.height != height,
             None => true,
@@ -674,12 +1222,6 @@ impl WindowSurface {
                 height,
             ));
         }
-        if self.config.width != width || self.config.height != height {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(device, &self.config);
-        }
-
         let source = self.source.as_ref().expect("source texture created");
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -700,7 +1242,24 @@ impl WindowSurface {
                 depth_or_array_layers: 1,
             },
         );
+    }
 
+    fn present_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        self.upload_source(device, queue, rgb, width, height);
+        if self.config.width != width || self.config.height != height {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(device, &self.config);
+        }
+
+        let source = self.source.as_ref().expect("source texture created");
         let frame = self.acquire_frame(device)?;
         {
             let view = frame
@@ -734,6 +1293,196 @@ impl WindowSurface {
         }
         queue.present(frame);
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn present_story(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_rgb: &[u8],
+        width: u32,
+        height: u32,
+        plane_rgba: Option<&[u8]>,
+        has_plane: bool,
+        floating_rgba: Option<&[u8]>,
+        plane_revision: u64,
+    ) -> Result<StoryOutcome, String> {
+        self.upload_source(device, queue, scene_rgb, width, height);
+        if self.config.width != width || self.config.height != height {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(device, &self.config);
+        }
+
+        // Offscreen clean target: rebuilt when the logical canvas size changes.
+        let needs_clean = match self.clean.as_ref() {
+            Some(clean) => clean.width != width || clean.height != height,
+            None => true,
+        };
+        if needs_clean {
+            let texture = create_rgba_texture(
+                device,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                width,
+                height,
+                "emberfall-clean-target",
+                wgpu::TextureFormat::Rgba8Unorm,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.clean = Some(CleanTarget {
+                width,
+                height,
+                texture,
+                view,
+            });
+            self.clean_valid = false;
+        }
+
+        // Message / floating plane cache keyed by revision, geometry and flags.
+        let has_floating = floating_rgba.is_some();
+        let mut plane_uploaded = false;
+        let mut plane_reused = false;
+        if has_plane || has_floating {
+            let cache_hit = match self.plane.as_ref() {
+                Some(cache) => {
+                    cache.width == width
+                        && cache.height == height
+                        && cache.revision == plane_revision
+                        && cache.has_plane == has_plane
+                        && cache.has_floating == has_floating
+                }
+                None => false,
+            };
+            if cache_hit {
+                plane_reused = true;
+            } else {
+                let plane = if has_plane {
+                    let data =
+                        plane_rgba.ok_or_else(|| "missing message plane pixels".to_string())?;
+                    let texture = create_rgba_texture(
+                        device,
+                        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        width,
+                        height,
+                        "emberfall-plane-texture",
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    );
+                    upload_rgba8(queue, &texture, data, width, height);
+                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    PlaneImageView::Owned { texture, view }
+                } else {
+                    PlaneImageView::Dummy
+                };
+                let floating = if has_floating {
+                    let data =
+                        floating_rgba.ok_or_else(|| "missing floating plane pixels".to_string())?;
+                    let texture = create_rgba_texture(
+                        device,
+                        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        width,
+                        height,
+                        "emberfall-floating-texture",
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    );
+                    upload_rgba8(queue, &texture, data, width, height);
+                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    PlaneImageView::Owned { texture, view }
+                } else {
+                    PlaneImageView::Dummy
+                };
+                self.plane = Some(PlaneCache {
+                    width,
+                    height,
+                    revision: plane_revision,
+                    has_plane,
+                    has_floating,
+                    plane,
+                    floating,
+                });
+                plane_uploaded = true;
+            }
+        } else if self.plane.is_some() {
+            self.plane = None;
+        }
+
+        compose::write_compose_params(queue, &self.clean_params, has_plane);
+        compose::write_compose_params(queue, &self.display_params, has_floating);
+
+        let source = self
+            .source
+            .as_ref()
+            .ok_or_else(|| "missing source texture".to_string())?;
+        let clean = self
+            .clean
+            .as_ref()
+            .ok_or_else(|| "missing clean target".to_string())?;
+        let dummy = &self.dummy_view;
+        let plane_view = match self.plane.as_ref() {
+            Some(cache) => cache.plane.view(dummy),
+            None => dummy,
+        };
+        let floating_view = match self.plane.as_ref() {
+            Some(cache) => cache.floating.view(dummy),
+            None => dummy,
+        };
+        let clean_group = compose::create_compose_bind_group(
+            device,
+            &self.compose_layout,
+            &source.view,
+            plane_view,
+            &self.clean_params,
+        );
+        let display_group = compose::create_compose_bind_group(
+            device,
+            &self.compose_layout,
+            &clean.view,
+            floating_view,
+            &self.display_params,
+        );
+
+        let frame = self.acquire_frame(device)?;
+        {
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("emberfall-story-encoder"),
+            });
+            for (target, pipeline, group) in [
+                (&clean.view, &self.compose_clean_pipeline, &clean_group),
+                (&view, &self.compose_display_pipeline, &display_group),
+            ] {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("emberfall-story-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            queue.submit(Some(encoder.finish()));
+        }
+        queue.present(frame);
+        self.clean_valid = true;
+        Ok(StoryOutcome {
+            plane_uploaded,
+            plane_reused,
+        })
     }
 
     /// Acquires the next surface texture. `Lost`/`Outdated` reconfigure the

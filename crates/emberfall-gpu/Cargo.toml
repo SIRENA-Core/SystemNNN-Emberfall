@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# wgpu is confined to Android targets: host builds keep only the pure pixel
-# helpers and unit tests (D8: wgpu pinned to =31.0.1 in the workspace manifest).
-[target.'cfg(target_os = "android")'.dependencies]
+# wgpu is pinned to =31.0.1 in the workspace manifest (D8). The Android target
+# uses the workspace feature set (vulkan, gles, wgsl, std); macOS hosts enable
+# Metal in addition so the headless composition tests can run natively.
+[dependencies]
 wgpu.workspace = true
 pollster.workspace = true
 raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }

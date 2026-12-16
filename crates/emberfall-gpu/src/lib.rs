@@ -9,8 +9,11 @@
 //! is unavailable the export returns 0 and C++ falls back to the original
 //! `ANativeWindow_lock` software copy path, so the screen is never left black.
 //!
-//! The wgpu dependency is confined to Android targets; host builds keep the
-//! pure pixel helpers and unit tests.
+//! The wgpu dependency is confined to this crate (D8). Host builds enable the
+//! Metal backend on macOS so the Phase 3 integer-exact composition shaders are
+//! covered by headless byte-for-byte tests (`compose::tests`).
+
+pub mod compose;
 
 /// Upper bound on the logical frame dimensions accepted by the presenter.
 /// Matches the default WebGPU `max_texture_dimension_2d` limit requested for
@@ -47,7 +50,9 @@ pub fn link_anchor() {
 mod presenter;
 
 #[cfg(target_os = "android")]
-pub use presenter::{present_frame_ffi, release_surface_ffi};
+pub use presenter::{
+    present_frame_ffi, present_story_ffi, readback_clean_ffi, release_surface_ffi,
+};
 
 #[cfg(test)]
 mod tests {

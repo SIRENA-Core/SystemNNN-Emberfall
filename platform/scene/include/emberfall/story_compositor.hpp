@@ -59,6 +59,9 @@ class StoryCompositor {
 public:
     using WarningLogger=std::function<void(const std::string&)>;
     using SubmitCallback=std::function<bool(const render::Surface&)>;
+    // Phase 3: optional GPU story submit. Receives the prepared scene base and
+    // planes; returning false falls back to the software path for this frame.
+    using GpuSubmitCallback=std::function<bool(const GameSession::GpuStoryFrame&)>;
 
     static constexpr unsigned max_skip_ticks=2;
 
@@ -84,7 +87,8 @@ public:
     };
 
     PresentOutcome present(GameSession& game,bool force_repaint,bool story_mode,
-                           const SubmitCallback& submit,const render::Surface* override_surface=nullptr);
+                           const SubmitCallback& submit,const render::Surface* override_surface=nullptr,
+                           const GpuSubmitCallback& gpu_submit={});
 
 private:
     std::shared_ptr<PlaneMailbox> mailbox_;

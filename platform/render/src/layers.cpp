@@ -4,6 +4,7 @@
 #include "nnn/snapshot.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -11,6 +12,13 @@
 
 namespace emberfall::render {
 namespace {
+// Process-wide monotonic revision source for the message plane. Rebuilding a
+// Layers instance (snapshot restore, fresh UI renderer) must never reuse a
+// revision still cached by the GPU presenter.
+std::uint64_t next_message_revision() noexcept {
+    static std::atomic<std::uint64_t> counter{0};
+    return counter.fetch_add(1,std::memory_order_relaxed)+1;
+}
 template<class A,class R> void rectangle_fields(A& a,R& r) { a(r.x,r.y,r.width,r.height); }
 template<class A,class S> void surface_fields(A& a,S& s) { a(s.width,s.height,s.rgb); }
 template<class A,class S> void effect_fields(A& a,S& s,bool once_state,bool particle_state) {
@@ -441,6 +449,7 @@ Layers::Layers(int width,int height,unsigned layer_count) {
         throw std::invalid_argument("Invalid game canvas size");
     if (layer_count!=16 && layer_count!=32) throw std::invalid_argument("Invalid game layer count");
     screen_slot_=layer_count-1;
+    message_revision_=next_message_revision();
     output_={static_cast<unsigned>(width),static_cast<unsigned>(height),std::vector<Byte>(static_cast<std::size_t>(width)*static_cast<unsigned>(height)*3)};
     clear_all();
 }
@@ -450,9 +459,11 @@ void Layers::clear(unsigned slot) {
     invalidate();
 }
 void Layers::clear_all() {
+    if (presented_gpu_pending_) materialize_gpu_pending();
     for (unsigned i=0;i<slots_.size();++i) clear(i);
     scene_base_={};
     story_output_={};
+    gpu_story_base_=false;
     // Script mutations do not erase the frame that is still on screen.
 }
 void Layers::bind(unsigned slot,std::shared_ptr<const Texture> texture,bool preload) {
@@ -672,7 +683,8 @@ void Layers::set_message_plane(std::shared_ptr<const MessagePlane> plane,Message
                                bool draw_screen_slot) {
     const bool had_backdrop=static_cast<bool>(message_backdrop_);
     const bool has_backdrop=static_cast<bool>(backdrop);
-    const bool changed=!message_plane_active_ || message_plane_!=plane ||
+    const bool plane_identity_changed=!message_plane_active_ || message_plane_!=plane;
+    const bool changed=plane_identity_changed ||
         had_backdrop || has_backdrop || message_draw_screen_slot_!=draw_screen_slot;
     message_plane_=std::move(plane);
     message_backdrop_=std::move(backdrop);
@@ -682,27 +694,47 @@ void Layers::set_message_plane(std::shared_ptr<const MessagePlane> plane,Message
         if (story_output_.rgb.empty() && !overlapping()) dirty_=true;
         story_dirty_=true;
         ++revision_;
+        message_revision_=next_message_revision();
     } else if (changed) {
         story_dirty_=true;
         ++revision_;
+        // The GPU plane texture depends only on plane identity; repeated calls
+        // with the same shared_ptr (backdrop/draw_screen_slot refreshes) must
+        // keep the revision so the texture upload stays cached.
+        if (plane_identity_changed) message_revision_=next_message_revision();
     }
 }
 
 void Layers::clear_message_plane() noexcept {
     if (!message_plane_active_) return;
+    // Preserve the last presented clean frame before its plane disappears.
+    if (presented_gpu_pending_) materialize_gpu_pending();
     message_plane_.reset();
     message_backdrop_={};
     message_plane_active_=false;
     message_draw_screen_slot_=true;
     story_dirty_=false;
+    gpu_story_base_=false;
     output_changed_=true;
     ++revision_;
+    message_revision_=next_message_revision();
 }
 
-void Layers::compose_story(bool rebuild_scene) {
+namespace {
+bool valid_plane_dimensions(const Surface& out,const MessagePlane& plane) {
+    return plane.width==out.width && plane.height==out.height &&
+        plane.stride>=std::size_t{out.width}*4 &&
+        plane.rgba.size()>=std::size_t{out.height-1U}*plane.stride+std::size_t{out.width}*4;
+}
+bool story_draws_last(const std::array<Layer,32>& slots,std::uint32_t hidden,unsigned last) {
+    const auto& layer=slots[last];
+    return !(hidden&(std::uint32_t{1}<<last)) && layer.enabled && layer.effect!=66;
+}
+}
+void Layers::prepare_story_base(bool rebuild_scene) {
     const auto last=screen_slot_;
     const auto& layer=slots_[last];
-    const bool draw_last=!(hidden_&(std::uint32_t{1}<<last)) && layer.enabled && layer.effect!=66;
+    const bool draw_last=story_draws_last(slots_,hidden_,last);
     if (rebuild_scene) {
         if (saved_background_ && !saved_.rgb.empty()) output_=saved_;
         else if (!keeps_once_pixels(slots_,hidden_,last)) std::fill(output_.rgb.begin(),output_.rgb.end(),0);
@@ -722,10 +754,15 @@ void Layers::compose_story(bool rebuild_scene) {
     story_output_=scene_base_.rgb.empty()?output_:scene_base_;
     if (message_backdrop_)
         message_backdrop_(story_output_,!message_plane_ || message_plane_->show_backdrop);
+}
+void Layers::compose_story(bool rebuild_scene) {
+    if (presented_gpu_pending_) materialize_gpu_pending();
+    prepare_story_base(rebuild_scene);
+    const auto last=screen_slot_;
+    const auto& layer=slots_[last];
+    const bool draw_last=story_draws_last(slots_,hidden_,last);
     if (message_plane_ && !message_plane_->rgba.empty()) {
-        if (message_plane_->width!=width() || message_plane_->height!=height() ||
-            message_plane_->stride<std::size_t{width()}*4 ||
-            message_plane_->rgba.size()<std::size_t{height()-1U}*message_plane_->stride+std::size_t{width()}*4)
+        if (!valid_plane_dimensions(output_,*message_plane_))
             throw std::invalid_argument("Invalid message plane dimensions");
         blend_message_plane(story_output_,message_plane_->rgba.data(),message_plane_->stride);
     }
@@ -733,9 +770,86 @@ void Layers::compose_story(bool rebuild_scene) {
         if (layer.effect_state) layer.effect_state->once_drawn=slot_last_once_before_;
         draw(story_output_,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
     }
+    gpu_story_base_=false;
+}
+Layers::GpuStoryView Layers::prepare_gpu_story() {
+    GpuStoryView view{};
+    if (!message_plane_active_ || overlapping() || has_overlap_decoration()) return view;
+    const auto last=screen_slot_;
+    const bool draw_last=story_draws_last(slots_,hidden_,last);
+    // The post-plane last-slot draw can only be reproduced by the software
+    // path until the screen-effect layers move to the GPU (Phase 4).
+    if (draw_last && message_draw_screen_slot_) return view;
+    if (message_plane_) {
+        const auto& plane=*message_plane_;
+        if (!plane.rgba.empty() &&
+            (plane.width!=width() || plane.height!=height() ||
+             plane.stride!=std::size_t{width()}*4 ||
+             plane.rgba.size()!=std::size_t{height()}*plane.stride))
+            return view;
+        if (!plane.floating_rgba.empty() &&
+            plane.floating_rgba.size()!=std::size_t{width()}*height()*4)
+            return view;
+    }
+    // An unchanged frame (same scene base and same plane) can reuse the
+    // prepared base and pending clean frame without materializing the CPU copy.
+    if (presented_gpu_pending_ && gpu_story_base_ && !dirty_ && !story_dirty_ &&
+        !output_changed_ && !story_output_.rgb.empty()) {
+        view.scene=&story_output_;
+        view.plane=message_plane_.get();
+        view.plane_revision=message_revision_;
+        view.eligible=true;
+        return view;
+    }
+    // Preserve the previously presented frame before overwriting the base.
+    if (presented_gpu_pending_) materialize_gpu_pending();
+    has_rendered_=true;
+    prepare_story_base(dirty_ || story_output_.rgb.empty());
+    gpu_pending_plane_=message_plane_;
+    gpu_story_base_=true;
+    dirty_=false;
+    story_dirty_=false;
+    output_changed_=false;
+    view.scene=&story_output_;
+    view.plane=message_plane_.get();
+    view.plane_revision=message_revision_;
+    view.eligible=true;
+    return view;
+}
+void Layers::materialize_gpu_pending() noexcept {
+    if (!presented_gpu_pending_) return;
+    presented_gpu_pending_=false;
+    const auto plane=std::move(gpu_pending_plane_);
+    gpu_pending_plane_.reset();
+    if (plane && !plane->rgba.empty()) {
+        // Dimensions were validated when the GPU frame was prepared.
+        if (valid_plane_dimensions(output_,*plane))
+            blend_message_plane(story_output_,plane->rgba.data(),plane->stride);
+    }
+    presented_=story_output_;
+    gpu_story_base_=false;
+}
+void Layers::finalize_gpu_story_base() {
+    if (message_plane_ && !message_plane_->rgba.empty()) {
+        if (!valid_plane_dimensions(output_,*message_plane_))
+            throw std::invalid_argument("Invalid message plane dimensions");
+        blend_message_plane(story_output_,message_plane_->rgba.data(),message_plane_->stride);
+    }
+    // Eligible GPU prepares never require the post-plane last-slot draw.
+    dirty_=false;
+    story_dirty_=false;
+    gpu_story_base_=false;
+}
+void Layers::after_present_gpu() {
+    presented_.width=width();
+    presented_.height=height();
+    presented_.rgb.clear();
+    presented_gpu_pending_=true;
+    last_decorated_endpoint_={};
 }
 
 void Layers::compose(Surface& out,const OverlapDecoration& decorate) {
+    if (presented_gpu_pending_) materialize_gpu_pending();
     const auto last=screen_slot_;
     if (saved_background_ && !saved_.rgb.empty()) out=saved_;
     else if (keeps_once_pixels(slots_,hidden_,last)) {
@@ -749,6 +863,7 @@ void Layers::compose(Surface& out,const OverlapDecoration& decorate) {
         screen_layer_.reset();
         scene_base_.rgb.clear();
         story_output_.rgb.clear();
+        gpu_story_base_=false;
     }
     if (decorate) {
         // Keep a plain endpoint for resuming the script. The wipe shows the PC
@@ -927,9 +1042,11 @@ bool Layers::draw_chart_composite(unsigned center,ChartLayerSource base,ChartLay
 }
 void Layers::saved_screen(Surface frame,bool background) {
     commit_screen_capture(std::move(frame));
+    if (presented_gpu_pending_) materialize_gpu_pending();
     saved_background_=background;
     scene_base_={};
     story_output_={};
+    gpu_story_base_=false;
     invalidate();
 }
 void Layers::commit_screen_capture(Surface frame) {
@@ -982,6 +1099,7 @@ void Layers::advance(std::uint32_t frames,Point cursor) {
     }
 }
 void Layers::prepare_overlap(const OverlapCapture& capture) {
+    if (presented_gpu_pending_) materialize_gpu_pending();
     // PREPAREOVERRAP captures the outgoing frame before pending layer changes
     // are drawn. When explicit present tracking is active, previous_ comes
     // strictly from the last actually presented frame (S_clean).
@@ -1015,8 +1133,9 @@ bool Layers::start_overlap(std::uint32_t frames,int type,const OverlapDecoration
     return supported;
 }
 void Layers::finish_overlap() {
+    if (presented_gpu_pending_) materialize_gpu_pending();
     if (!target_.rgb.empty()) { output_=std::move(target_); output_changed_=true; }
-    scene_base_={}; story_output_={};
+    scene_base_={}; story_output_={}; gpu_story_base_=false;
     previous_={}; target_={}; overlap_time_=overlap_count_=0; overlap_type_=0; dirty_=false; ++revision_;
 }
 void Layers::resume_overlap_scene() {
@@ -1029,6 +1148,7 @@ void Layers::resume_overlap_scene() {
 bool Layers::overlapping() const noexcept { return overlap_time_!=0; }
 
 void Layers::save_snapshot(nnn::snapshot::Writer& out,bool decorated_overlap) const {
+    if (presented_gpu_pending_) const_cast<Layers*>(this)->materialize_gpu_pending();
     const bool rebuild_wipe=overlapping() && decorated_overlap;
     out(overlap_time_,overlap_count_,hidden_,dirty_ || rebuild_wipe,output_changed_,saved_background_);
     out(overlap_type_);
@@ -1064,6 +1184,7 @@ void Layers::load_snapshot(nnn::snapshot::Reader& in,const std::function<std::sh
                            bool compact_output,bool typed_overlap,bool opacity_field,bool once_state,bool particle_state,bool decorated_overlap) {
     using nnn::snapshot::invalid;
     const bool inspect=!texture;
+    if (!inspect && presented_gpu_pending_) materialize_gpu_pending();
     auto width=output_.width,height=output_.height;
     auto bytes=output_.rgb.size();
     in(overlap_time_,overlap_count_,hidden_,dirty_,output_changed_,saved_background_);
@@ -1143,6 +1264,9 @@ void Layers::load_snapshot(nnn::snapshot::Reader& in,const std::function<std::sh
     story_output_={};
     presented_={};
     last_decorated_endpoint_={};
+    presented_gpu_pending_=false;
+    gpu_pending_plane_.reset();
+    gpu_story_base_=false;
     has_rendered_=!rendered.rgb.empty();
     if (!has_rendered_) dirty_=true;
     else output_=std::move(rendered);
@@ -1161,6 +1285,7 @@ const Surface& Layers::surface() {
         return output_;
     }
     if (!message_plane_active_) {
+        if (presented_gpu_pending_) materialize_gpu_pending();
         if (dirty_) {
             compose(output_);
             dirty_=false;
@@ -1168,12 +1293,18 @@ const Surface& Layers::surface() {
         return output_;
     }
     if (dirty_ || story_output_.rgb.empty()) {
+        if (presented_gpu_pending_) materialize_gpu_pending();
         compose_story(true);
         dirty_=false;
         story_dirty_=false;
     } else if (story_dirty_) {
+        if (presented_gpu_pending_) materialize_gpu_pending();
         compose_story(false);
         story_dirty_=false;
+    } else if (presented_gpu_pending_) {
+        materialize_gpu_pending();
+    } else if (gpu_story_base_) {
+        finalize_gpu_story_base();
     }
     return story_output_;
 }
@@ -1197,6 +1328,9 @@ const Surface& Layers::scene_surface() {
 }
 void Layers::after_present() {
     presented_=surface();
+    presented_gpu_pending_=false;
+    gpu_pending_plane_.reset();
+    gpu_story_base_=false;
     last_decorated_endpoint_={};
 }
 void Layers::set_presented_solid(Byte r,Byte g,Byte b) {
@@ -1208,6 +1342,9 @@ void Layers::set_presented_solid(Byte r,Byte g,Byte b) {
         presented_.rgb[i+1]=g;
         presented_.rgb[i+2]=b;
     }
+    presented_gpu_pending_=false;
+    gpu_pending_plane_.reset();
+    gpu_story_base_=false;
     last_decorated_endpoint_={};
 }
 } // namespace emberfall::render

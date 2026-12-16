@@ -118,7 +118,8 @@ bool StoryCompositor::waiting_for_draw(const GameSession& game) const {
 
 StoryCompositor::PresentOutcome StoryCompositor::present(GameSession& game,bool force_repaint,bool story_mode,
                                                          const SubmitCallback& submit,
-                                                         const render::Surface* override_surface) {
+                                                         const render::Surface* override_surface,
+                                                         const GpuSubmitCallback& gpu_submit) {
     const auto snap=mailbox_->snapshot();
     const bool use_mailbox=story_mode && snap.attached && !override_surface;
     const PlaneKey expected=(story_mode && !override_surface) ? game.expected_plane_key() : PlaneKey{};
@@ -166,6 +167,18 @@ StoryCompositor::PresentOutcome StoryCompositor::present(GameSession& game,bool 
         skip_ticks_=0;
         fallback_logged_=false;
         game.set_message_plane(snap.plane);
+        if (gpu_submit) {
+            auto gpu=game.prepare_gpu_story_frame();
+            if (gpu.eligible && gpu_submit(gpu)) {
+                game.after_present_gpu();
+                has_presented_=true;
+                presented_with_plane_=true;
+                pending_retry_=false;
+                presented_key_=snap.key;
+                presented_revision_=snap.revision;
+                return PresentOutcome::Presented;
+            }
+        }
         const auto& frame=game.surface();
         // Pass D is display-only. Pass C remains the authoritative clean frame
         // inside GameSession, including when ANativeWindow submission fails.

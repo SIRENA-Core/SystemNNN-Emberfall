@@ -269,7 +269,21 @@ jlong present(Player& p) {
                 }
             });
             return posted;
-        },override_surface);
+        },override_surface,
+        [&](const GameSession::GpuStoryFrame& gpu) {
+            bool posted=false;
+            if (!p.surface) return false;
+            p.surface->submit([&](ANativeWindow* window) {
+                // Sample the monotonic clock before presenting so the
+                // SurfaceTexture timestamp is never older than queued_at.
+                const auto now=std::chrono::steady_clock::now().time_since_epoch();
+                if (emberfall::android::try_gpu_present_story(window,gpu)) {
+                    posted=true;
+                    queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+                }
+            });
+            return posted;
+        });
     using Outcome=emberfall::scene::StoryCompositor::PresentOutcome;
     if (outcome==Outcome::Presented) p.repaint=false;
     else if (outcome==Outcome::SubmitFailed) p.repaint=true;
@@ -1512,6 +1526,17 @@ API jintArray JNICALL FN(saveThumbnail)(JNIEnv* env,jclass,jlong handle,jint wid
     try {
         auto& p=player(handle);
         const bool ready=p.title || sync_story_plane(p);
+        // GPU story frames keep the presented clean texture; read it back
+        // directly when it matches the current clean frame (no pending scene
+        // or UI plane changes). Otherwise keep the CPU clean path below.
+        if (ready && !p.title && p.static_title.rgb.empty() && p.game->needs_message_plane() &&
+            !p.game->needs_redraw()) {
+            emberfall::render::Surface gpu_clean;
+            if (emberfall::android::try_gpu_readback_clean(gpu_clean)) {
+                p.repaint=true;
+                return emberfall::android::frame_pixels(env,gpu_clean,width,height);
+            }
+        }
         const auto& source=p.title && !p.static_title.rgb.empty()?p.static_title:
             ready?p.game->surface():p.game->presented_surface();
         if (source.rgb.empty()) return nullptr;

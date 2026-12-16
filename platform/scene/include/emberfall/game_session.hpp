@@ -191,7 +191,21 @@ public:
     void clear_message_plane() noexcept;
     bool needs_message_plane() const noexcept;
     PlaneKey expected_plane_key() const noexcept;
+    // Phase 3 GPU story split: the renderer prepares the scene base; the
+    // caller presents it (plus the message/floating planes) and acknowledges
+    // with after_present_gpu(). Ineligible frames leave all state untouched so
+    // the caller keeps the software path.
+    struct GpuStoryFrame {
+        const render::Surface* scene=nullptr;
+        const render::MessagePlane* plane=nullptr;
+        std::uint64_t plane_revision=0;
+        bool has_plane=false;
+        bool has_floating=false;
+        bool eligible=false;
+    };
+    GpuStoryFrame prepare_gpu_story_frame();
     void after_present();
+    void after_present_gpu();
     const render::Surface& presented_surface() const noexcept;
     bool screen_layer_active() const;
     bool story_draws_screen_layer() const;
@@ -368,6 +382,7 @@ public:
 private:
     const FrameState& advance_ui_background(const InputState& input,bool loop,unsigned frames,
                                            std::optional<std::uint32_t> elapsed_ms);
+    void finish_present_metadata();
     struct Impl;
     explicit GameSession(std::unique_ptr<Impl> data);
     std::unique_ptr<Impl> data_;

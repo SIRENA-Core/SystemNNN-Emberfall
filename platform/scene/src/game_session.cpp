@@ -6086,24 +6086,8 @@ GameSession::PlaneKey GameSession::expected_plane_key() const noexcept {
         0
     }};
 }
-void GameSession::after_present() {
+void GameSession::finish_present_metadata() {
     auto& d=*data_;
-    if (d.frame.wait==Wait::NativePanel) {
-        d.paint_native_panel(d.native_panel);
-        d.native_panel.presented=d.native_panel.surface;d.native_panel.needs_present=false;
-        d.presented_pc_thumbnail_position={expected_plane_key(),d.frame.word,d.frame.script};
-        d.has_presented_pc_thumbnail=true;
-        if (d.native_panel.output().finished) {
-            const auto memory=d.native_panel.memory;const auto mode=d.native_panel.previous_mode;
-            d.native_panel={};d.native_panel.memory=memory;
-            d.renderer->set_presented_solid(0,0,0);
-            d.frame.wait=Wait::Running;d.frame.remaining_frames=0;
-            d.shared_runtime->set_mode(mode);d.input.advance=d.input.held=false;d.input.choice=0;
-            d.remainder=0;d.pacing.clear();d.has_presented_pc_thumbnail=false;
-        }
-        return;
-    }
-    d.renderer->after_present();
     const auto wait=d.frame.wait;
     const bool chart=wait==Wait::Modal && d.frame.modal && d.frame.modal->mode==nnn::RuntimeMode::SelectChart;
     if (d.ui_mode || (wait!=Wait::Dialogue && wait!=Wait::Choice && wait!=Wait::Place && !chart)) {
@@ -6125,6 +6109,46 @@ void GameSession::after_present() {
         pixels[static_cast<std::size_t>(y)*width+x]=(std::uint32_t{image.rgb[offset]}<<16U)|
             (std::uint32_t{image.rgb[offset+1]}<<8U)|image.rgb[offset+2];
     }
+}
+GameSession::GpuStoryFrame GameSession::prepare_gpu_story_frame() {
+    GpuStoryFrame frame{};
+    auto& d=*data_;
+    if (d.ui_mode || d.frame.wait==Wait::NativePanel) return frame;
+    const auto view=d.renderer->prepare_gpu_story();
+    if (!view.eligible) return frame;
+    frame.scene=view.scene;
+    frame.plane=view.plane;
+    frame.plane_revision=view.plane_revision;
+    frame.has_plane=view.plane && !view.plane->rgba.empty();
+    frame.has_floating=view.plane && !view.plane->floating_rgba.empty();
+    frame.eligible=true;
+    return frame;
+}
+void GameSession::after_present() {
+    auto& d=*data_;
+    if (d.frame.wait==Wait::NativePanel) {
+        d.paint_native_panel(d.native_panel);
+        d.native_panel.presented=d.native_panel.surface;d.native_panel.needs_present=false;
+        d.presented_pc_thumbnail_position={expected_plane_key(),d.frame.word,d.frame.script};
+        d.has_presented_pc_thumbnail=true;
+        if (d.native_panel.output().finished) {
+            const auto memory=d.native_panel.memory;const auto mode=d.native_panel.previous_mode;
+            d.native_panel={};d.native_panel.memory=memory;
+            d.renderer->set_presented_solid(0,0,0);
+            d.frame.wait=Wait::Running;d.frame.remaining_frames=0;
+            d.shared_runtime->set_mode(mode);d.input.advance=d.input.held=false;d.input.choice=0;
+            d.remainder=0;d.pacing.clear();d.has_presented_pc_thumbnail=false;
+        }
+        return;
+    }
+    d.renderer->after_present();
+    finish_present_metadata();
+}
+void GameSession::after_present_gpu() {
+    auto& d=*data_;
+    if (d.frame.wait==Wait::NativePanel) { after_present(); return; }
+    d.renderer->after_present_gpu();
+    finish_present_metadata();
 }
 const render::Surface& GameSession::presented_surface() const noexcept {
     return data_->frame.wait==Wait::NativePanel ? data_->native_panel.presented : data_->renderer->presented_surface();

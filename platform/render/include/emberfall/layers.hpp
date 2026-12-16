@@ -137,8 +137,26 @@ public:
     bool message_plane_active() const noexcept { return message_plane_active_; }
     void after_present();
     void set_presented_solid(Byte r,Byte g,Byte b);
-    void clear_presented() noexcept { presented_={}; }
-    const Surface& presented_surface() const noexcept { return presented_; }
+    void clear_presented() noexcept { presented_={}; presented_gpu_pending_=false; gpu_pending_plane_.reset(); gpu_story_base_=false; }
+    const Surface& presented_surface() const noexcept {
+        if (presented_gpu_pending_) const_cast<Layers*>(this)->materialize_gpu_pending();
+        return presented_;
+    }
+    // Phase 3 GPU story split: prepares the scene base (scene layers, optional
+    // screen-effect scene cache and message backdrop) without blending the
+    // message plane or drawing the last slot after it. Only frames that need
+    // no post-plane last-slot draw are eligible; ineligible calls leave all
+    // observable state untouched so the caller can keep the software path.
+    struct GpuStoryView {
+        const Surface* scene=nullptr;
+        const MessagePlane* plane=nullptr;
+        std::uint64_t plane_revision=0;
+        bool eligible=false;
+    };
+    GpuStoryView prepare_gpu_story();
+    // Equivalent to after_present() without calling surface(): the presented
+    // clean frame is materialized lazily when queried.
+    void after_present_gpu();
     bool has_last_decorated_endpoint() const noexcept { return !last_decorated_endpoint_.rgb.empty(); }
     bool screen_layer_active() const noexcept;
     void capture_screen_layer(bool enable,OverlapDecoration backdrop={});
@@ -202,8 +220,18 @@ private:
     // A completed overlap already owns its endpoint pixels, but the platform
     // must still present them even when no layer needs to be recomposed.
     bool output_changed_ = false;
+    // A GPU-prepared story frame keeps story_output_ at the scene+backdrop
+    // base so the plane blend (and thus the CPU clean frame) is deferred
+    // until a caller actually needs the presented pixels.
+    bool gpu_story_base_ = false;
+    bool presented_gpu_pending_ = false;
+    std::shared_ptr<const MessagePlane> gpu_pending_plane_;
+    std::uint64_t message_revision_ = 0;
     void invalidate() noexcept { dirty_=true; ++revision_; }
     void compose(Surface& out,const OverlapDecoration& decorate={});
     void compose_story(bool rebuild_scene);
+    void prepare_story_base(bool rebuild_scene);
+    void materialize_gpu_pending() noexcept;
+    void finalize_gpu_story_base();
 };
 } // namespace emberfall::render
