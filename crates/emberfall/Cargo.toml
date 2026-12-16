@@ -8,3 +8,10 @@ publish = false
 
 [dependencies]
 nnn-sys.workspace = true
+# CP932 (Shift_JIS / Windows-31J) encoding for the default filename encoder.
+encoding_rs = "=0.8.35"
+
+[dev-dependencies]
+# Golden frame decoding and metadata parsing for the Phase 1 parity test.
+png = "=0.18.1"
+serde_json = "=1.0.154"

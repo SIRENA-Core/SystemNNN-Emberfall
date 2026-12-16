@@ -12,7 +12,12 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_BINARY_DIR}/n
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../render" "${CMAKE_BINARY_DIR}/nnn-render")
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../scene" "${CMAKE_BINARY_DIR}/nnn-scene")
 
-add_library(emberfall-ffi STATIC emberfall_c.cpp)
+add_library(emberfall-ffi STATIC
+    emberfall_c.cpp
+    emberfall_scene.cpp
+    emberfall_save.cpp
+    emberfall_audio.cpp
+)
 target_include_directories(emberfall-ffi PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(emberfall-ffi PUBLIC cxx_std_17)
 target_link_libraries(emberfall-ffi PUBLIC emberfall-scene)

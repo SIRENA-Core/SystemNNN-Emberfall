@@ -19,8 +19,13 @@ fn temp_root(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn abi_version_is_one() {
-    assert_eq!(emberfall::abi_version(), 1);
+fn abi_version_is_two() {
+    assert_eq!(emberfall::abi_version(), 2);
+    assert!(
+        emberfall::version_string().contains("emberfall-c/2"),
+        "unexpected facade version banner: {}",
+        emberfall::version_string()
+    );
 }
 
 #[test]
