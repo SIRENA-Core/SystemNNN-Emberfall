@@ -1,0 +1,10 @@
+# Fixed linker arguments for the Android ARM64 smoke target (Phase 0, D11).
+# 16 KiB page alignment (Android 15+ requirement) and hide symbols from all
+# linked static libraries (C++ core + C ABI facade) so only Rust-exported
+# JNI shims stay visible in the dynamic symbol table.
+[target.aarch64-linux-android]
+rustflags = [
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "link-arg=-Wl,--exclude-libs,ALL",
+    "-C", "link-arg=-Wl,--no-undefined",
+]

@@ -11,6 +11,12 @@
 !/platform/
 !/assets/
 !/docs/
+!/crates/
+!/.cargo/
+!/Cargo.toml
+!/Cargo.lock
+!/rust-toolchain.toml
+!/deny.toml
 
 /core/PROVENANCE.json
 /platform/scene/PROVENANCE.json

@@ -63,7 +63,6 @@ if(BUILD_TESTING)
             if(DEFINED ENV{JAVA_HOME} AND NOT "$ENV{JAVA_HOME}" STREQUAL "")
                 list(APPEND _emberfall_jdk_hints "$ENV{JAVA_HOME}")
             endif()
-            list(APPEND _emberfall_jdk_hints "/home/rooboko/.cache/systemnnn-m/tyn-build/jdk-17.0.21+9")
             unset(EMBERFALL_JAVAC CACHE)
             unset(EMBERFALL_JAVA CACHE)
             find_program(EMBERFALL_JAVAC NAMES javac HINTS ${_emberfall_jdk_hints} PATH_SUFFIXES bin NO_DEFAULT_PATH)
@@ -84,8 +83,6 @@ if(BUILD_TESTING)
                 list(SORT _emberfall_home_jars ORDER DESCENDING)
                 list(APPEND _emberfall_android_jar_candidates ${_emberfall_home_jars})
             endif()
-            list(APPEND _emberfall_android_jar_candidates
-                "/home/rooboko/.cache/systemnnn-m/tyn-build/android-sdk/platforms/android-36/android.jar")
             set(EMBERFALL_ANDROID_JAR "")
             foreach(_jar IN LISTS _emberfall_android_jar_candidates)
                 if(EXISTS "${_jar}")
@@ -129,7 +126,7 @@ subprocess.run(
 )
 
 cp = f"{classes}{os.pathsep}{android_jar}"
-desktop = Path(os.environ.get("SYSTEMNNN_DESKTOP", "/mnt/c/Users/a7188/Desktop"))
+desktop = Path(os.environ.get("SYSTEMNNN_DESKTOP", str(Path.home() / "Desktop")))
 mng = desktop / "鏖殺ノ乙女"
 dea_parent = desktop / "魔法少女消耗战线 死终Ω神盾"
 dea_zh = dea_parent / "DeadEndAegis [zh]"

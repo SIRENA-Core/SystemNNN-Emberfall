@@ -20,7 +20,7 @@
 
 安装后选择包含 `spt/sys.spt` 的已解压游戏目录即可。游戏资源需自行提供，兼容程度因游戏版本而异。
 
-[播放器说明](platform/android/README.md) · [构建说明](platform/android/BUILDING.md) · [TYN 接入说明](platform/android/tyn/README.md)
+[播放器说明](platform/android/README.md) · [构建说明](platform/android/BUILDING.md) · [TYN 接入说明](platform/android/tyn/README.md) · [Rust/wgpu 改造方案](docs/rust-wgpu-migration-plan.md)
 
 ## 移植测试游戏
 

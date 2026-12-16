@@ -1,0 +1,19 @@
+[package]
+name = "nnn-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# Regenerates crates/nnn-sys/src/bindings.rs from platform/ffi/emberfall_c.h.
+# Requires a host with libclang; the generated file is committed so normal and
+# cross builds never need bindgen/libclang.
+regenerate-bindings = ["bindgen"]
+
+[build-dependencies]
+cmake = "0.1.58"
+bindgen = { version = "0.73.2", optional = true }

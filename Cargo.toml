@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nnn-sys",
+    "crates/emberfall",
+    "crates/emberfall-host",
+    "crates/emberfall-gpu",
+    "crates/emberfall-android",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "GPL-2.0-only"
+
+[workspace.dependencies]
+# Workspace-internal crates.
+nnn-sys = { path = "crates/nnn-sys" }
+emberfall = { path = "crates/emberfall" }
+
+# GPU stack (D8): pinned to one wgpu release and confined to emberfall-gpu.
+# Feature names verified against wgpu 31.0.1 on crates.io: vulkan, gles, wgsl
+# and std all exist. Unused entries stay out of Cargo.lock.
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+
+# Phase 6 desktop crates, declared up front but not yet consumed by any member.
+# (winit 0.31 is still a beta; 0.30 is the current stable line.)
+cosmic-text = "0.19.0"
+swash = "0.2.11"
+cpal = "0.18.2"
+winit = "0.30.13"

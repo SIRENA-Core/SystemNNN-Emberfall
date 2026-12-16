@@ -1,0 +1,15 @@
+[package]
+name = "emberfall-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "systemnnn"
+crate-type = ["cdylib"]
+
+[dependencies]
+emberfall.workspace = true
+jni = "0.22.5"
