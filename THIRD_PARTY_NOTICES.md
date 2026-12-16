@@ -26,7 +26,7 @@ APK 内附 FFmpeg 许可、对应源码地址和构建脚本。可从 FFmpeg 官
 
 Emberfall 的 Rust 工作区（`crates/`，含 JNI 薄跳板、安全 FFI 封装与 wgpu 渲染）与 C++ 内核同为 Emberfall 自有代码，按 GPL-2.0-only 提供。APK 链接的第三方 Rust crate 均为与 GPL-2.0-only 兼容的宽松许可（MIT、Apache-2.0、BSD-3-Clause、Zlib、Unicode-3.0 等），本轮未新增 copyleft 许可冲突。
 
-`Cargo.lock` 共记录 165 个第三方 crate：随 APK 运行 77、宿主测试 10、构建期 9、测试期 13、可选构建期 12、未参与当前构建 44。随 APK 分发的是运行期集合（含 `wgpu`、`naga`、`wgpu-core`、`wgpu-hal`、`jni`、`pollster`、`raw-window-handle`、`encoding_rs` 等）；`bindgen` 仅在启用 `regenerate-bindings` 特性时参与宿主构建，`png`/`serde_json` 仅用于 `cargo test`，均不进入 APK。
+`Cargo.lock` 共记录 317 个第三方 crate：随 APK 运行 77、宿主测试 85、构建期 10、测试期 0、可选构建期 11、未参与当前构建 134。随 APK 分发的是运行期集合（含 `wgpu`、`naga`、`wgpu-core`、`wgpu-hal`、`jni`、`pollster`、`raw-window-handle`、`encoding_rs` 等）；`bindgen` 仅在启用 `regenerate-bindings` 特性时参与宿主构建，`png`/`serde_json` 仅用于 `cargo test`，均不进入 APK。
 
 清单同时收录 crate 随包的 `NOTICE`/`NOTICES` 文本（当前依赖集为 `cfg_aliases` 的 `NOTICES.md`），与 `LICENSE`/`COPYING` 全文一并去重后附在 `rust-licenses.txt`。
 
@@ -116,94 +116,246 @@ python3 platform/android/gen_rust_licenses.py --output build/tyranor/rust-licens
 | wgpu-types | 31.0.1 | MIT OR Apache-2.0 | 随 APK 运行 | L032、L045 |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | 随 APK 运行 | L063、L062、L061 |
 | zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | 随 APK 运行 | L063、L062、L061 |
+| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | 宿主测试 | L064、L065、L001 |
+| bitflags | 1.3.2 | MIT/Apache-2.0 | 宿主测试 | L006、L011 |
+| block2 | 0.5.1 | MIT | 宿主测试 | 上游仓库 |
 | block2 | 0.6.2 | MIT | 宿主测试 | 上游仓库 |
+| core-foundation | 0.9.4 | MIT OR Apache-2.0 | 宿主测试 | L006、L066 |
+| core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | 宿主测试 | L006、L066 |
+| core-graphics | 0.23.2 | MIT OR Apache-2.0 | 宿主测试 | L006、L066 |
+| core-graphics-types | 0.1.3 | MIT OR Apache-2.0 | 宿主测试 | L006、L066 |
+| core_maths | 0.1.1 | MIT | 宿主测试 | L067 |
+| coreaudio-rs | 0.14.2 | MIT/Apache-2.0 | 宿主测试 | L006、L068 |
+| cosmic-text | 0.19.0 | MIT OR Apache-2.0 | 宿主测试 | L069、L070 |
+| cpal | 0.18.2 | Apache-2.0 | 宿主测试 | L016 |
+| crc32fast | 1.5.6 | MIT OR Apache-2.0 | 宿主测试 | L036、L071 |
+| cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib | 宿主测试 | L073、L074、L072 |
+| dasp_sample | 0.11.0 | MIT OR Apache-2.0 | 宿主测试 | 上游仓库 |
+| dispatch | 0.2.0 | MIT | 宿主测试 | 上游仓库 |
+| dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
+| dpi | 0.1.2 | Apache-2.0 AND MIT | 宿主测试 | L075、L076 |
+| fdeflate | 0.3.7 | MIT OR Apache-2.0 | 宿主测试 | L049、L077 |
+| flate2 | 1.1.11 | MIT OR Apache-2.0 | 宿主测试 | L006、L078 |
+| font-types | 0.11.3 | MIT OR Apache-2.0 | 宿主测试 | L080、L079 |
+| font-types | 0.12.7 | MIT OR Apache-2.0 | 宿主测试 | L082、L081 |
+| fontdb | 0.23.0 | MIT | 宿主测试 | L083 |
+| foreign-types | 0.5.0 | MIT/Apache-2.0 | 宿主测试 | L036、L084 |
+| foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | 宿主测试 | L036、L084 |
+| foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | 宿主测试 | L036、L084 |
+| harfrust | 0.5.2 | MIT | 宿主测试 | 上游仓库 |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | 宿主测试 | L002、L001 |
+| linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT | 宿主测试 | L032、L031 |
+| mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 | 宿主测试 | L002、L085、L086 |
+| memchr | 2.8.4 | Unlicense OR MIT | 宿主测试 | L087、L088、L089 |
+| memmap2 | 0.9.12 | MIT OR Apache-2.0 | 宿主测试 | L090、L091 |
+| miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | 宿主测试 | L093、L049、L094、L092 |
+| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | 宿主测试 | L093、L049、L094、L092 |
+| objc-sys | 0.3.5 | MIT | 宿主测试 | 上游仓库 |
+| objc2 | 0.5.3 | MIT | 宿主测试 | 上游仓库 |
 | objc2 | 0.6.5 | MIT | 宿主测试 | 上游仓库 |
+| objc2-app-kit | 0.2.2 | MIT | 宿主测试 | 上游仓库 |
+| objc2-audio-toolbox | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
+| objc2-core-audio | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
+| objc2-core-audio-types | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
 | objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
 | objc2-encode | 4.1.0 | MIT | 宿主测试 | 上游仓库 |
+| objc2-foundation | 0.2.2 | MIT | 宿主测试 | 上游仓库 |
 | objc2-foundation | 0.3.2 | MIT | 宿主测试 | 上游仓库 |
 | objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | 上游仓库 |
-| raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | 宿主测试 | L023、L064 |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | 宿主测试 | L049、L001 |
+| png | 0.18.1 | MIT OR Apache-2.0 | 宿主测试 | L006、L095 |
+| rangemap | 1.9.0 | MIT/Apache-2.0 | 宿主测试 | L096、L097 |
+| raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | 宿主测试 | L023、L098 |
+| read-fonts | 0.37.0 | MIT OR Apache-2.0 | 宿主测试 | L080、L079 |
+| read-fonts | 0.47.0 | MIT OR Apache-2.0 | 宿主测试 | L082、L081 |
+| rustc-hash | 2.1.5 | Apache-2.0 OR MIT | 宿主测试 | L099、L026 |
+| self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only | 宿主测试 | L016、L100 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | 宿主测试 | L002、L001 |
+| serde_json | 1.0.154 | MIT OR Apache-2.0 | 宿主测试 | L002、L001 |
+| simd-adler32 | 0.3.10 | MIT | 宿主测试 | L101 |
+| skrifa | 0.40.0 | MIT OR Apache-2.0 | 宿主测试 | L080、L079 |
+| skrifa | 0.50.0 | MIT OR Apache-2.0 | 宿主测试 | L082、L081 |
+| slotmap | 1.1.1 | Zlib | 宿主测试 | L102 |
+| smol_str | 0.2.2 | MIT OR Apache-2.0 | 宿主测试 | L006、L001 |
+| smol_str | 0.3.7 | MIT OR Apache-2.0 | 宿主测试 | L006、L001 |
+| stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | 宿主测试 | L006、L103 |
+| swash | 0.2.11 | Apache-2.0 OR MIT | 宿主测试 | L006、L104 |
+| synstructure | 0.14.0 | MIT | 宿主测试 | L105 |
+| sys-locale | 0.3.2 | MIT OR Apache-2.0 | 宿主测试 | L016、L106 |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 宿主测试 | L023、L107、L012 |
+| tracing | 0.1.45 | MIT | 宿主测试 | L108 |
+| tracing-core | 0.1.37 | MIT | 宿主测试 | L108 |
+| ttf-parser | 0.25.1 | MIT OR Apache-2.0 | 宿主测试 | L006、L109 |
+| unicode-bidi | 0.3.18 | MIT OR Apache-2.0 | 宿主测试 | L006、L059 |
+| unicode-linebreak | 0.1.5 | Apache-2.0 | 宿主测试 | L016 |
+| unicode-script | 0.5.9 | MIT OR Apache-2.0 | 宿主测试 | L111、L110 |
+| unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | 宿主测试 | L006、L059 |
 | wgpu-core-deps-apple | 31.0.1 | MIT OR Apache-2.0 | 宿主测试 | L032、L045 |
-| autocfg | 1.5.2 | Apache-2.0 OR MIT | 构建期 | L006、L065 |
+| winit | 0.30.13 | Apache-2.0 | 宿主测试 | L075 |
+| yazi | 0.2.2 | Apache-2.0 OR MIT | 宿主测试 | L006、L112 |
+| yoke | 0.8.4 | Unicode-3.0 | 宿主测试 | L113 |
+| yoke-derive | 0.8.4 | Unicode-3.0 | 宿主测试 | L113 |
+| zeno | 0.3.3 | Apache-2.0 OR MIT | 宿主测试 | L006、L104 |
+| zerofrom | 0.1.8 | Unicode-3.0 | 宿主测试 | L113 |
+| zerofrom-derive | 0.1.8 | Unicode-3.0 | 宿主测试 | L113 |
+| zmij | 1.0.23 | MIT | 宿主测试 | L001 |
+| autocfg | 1.5.2 | Apache-2.0 OR MIT | 构建期 | L006、L114 |
 | cc | 1.14.0 | MIT OR Apache-2.0 | 构建期 | L006、L015 |
-| cfg_aliases | 0.2.2 | MIT | 构建期 | L067、L066 |
+| cfg_aliases | 0.2.2 | MIT | 构建期 | L116、L115 |
 | cmake | 0.1.58 | MIT OR Apache-2.0 | 构建期 | L006、L015 |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 | 构建期 | L006、L015 |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | 构建期 | L006、L015 |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | 构建期 | L006、L041 |
 | semver | 1.0.28 | MIT OR Apache-2.0 | 构建期 | L002、L001 |
-| shlex | 2.0.1 | MIT OR Apache-2.0 | 构建期 | L069、L068 |
-| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | 测试期 | L070、L071、L001 |
-| crc32fast | 1.5.6 | MIT OR Apache-2.0 | 测试期 | L036、L072 |
-| fdeflate | 0.3.7 | MIT OR Apache-2.0 | 测试期 | L049、L073 |
-| flate2 | 1.1.11 | MIT OR Apache-2.0 | 测试期 | L006、L074 |
-| itoa | 1.0.19 | MIT OR Apache-2.0 | 测试期 | L002、L001 |
-| memchr | 2.8.4 | Unlicense OR MIT | 测试期 | L075、L076、L077 |
-| miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | 测试期 | L079、L049、L080、L078 |
-| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | 测试期 | L079、L049、L080、L078 |
-| png | 0.18.1 | MIT OR Apache-2.0 | 测试期 | L006、L081 |
-| serde_core | 1.0.230 | MIT OR Apache-2.0 | 测试期 | L002、L001 |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | 测试期 | L002、L001 |
-| simd-adler32 | 0.3.10 | MIT | 测试期 | L082 |
-| zmij | 1.0.23 | MIT | 测试期 | L001 |
-| aho-corasick | 1.1.5 | Unlicense OR MIT | 可选构建期 | L075、L076、L077 |
-| bindgen | 0.73.2 | BSD-3-Clause | 可选构建期 | L083 |
-| cexpr | 0.6.0 | Apache-2.0/MIT | 可选构建期 | L006、L084 |
+| shlex | 2.0.1 | MIT OR Apache-2.0 | 构建期 | L118、L117 |
+| version_check | 0.9.5 | MIT/Apache-2.0 | 构建期 | L006、L119 |
+| aho-corasick | 1.1.5 | Unlicense OR MIT | 可选构建期 | L087、L088、L089 |
+| bindgen | 0.73.2 | BSD-3-Clause | 可选构建期 | L120 |
+| cexpr | 0.6.0 | Apache-2.0/MIT | 可选构建期 | L006、L121 |
 | clang-sys | 1.9.1 | Apache-2.0 | 可选构建期 | L023 |
 | glob | 0.3.4 | MIT OR Apache-2.0 | 可选构建期 | L006、L011 |
-| minimal-lexical | 0.2.1 | MIT/Apache-2.0 | 可选构建期 | L009、L001、L085 |
-| nom | 7.1.3 | MIT | 可选构建期 | L086 |
+| minimal-lexical | 0.2.1 | MIT/Apache-2.0 | 可选构建期 | L009、L001、L122 |
+| nom | 7.1.3 | MIT | 可选构建期 | L123 |
 | prettyplease | 0.3.0 | MIT OR Apache-2.0 | 可选构建期 | L002、L001 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 可选构建期 | L006、L011 |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | 可选构建期 | L006、L011 |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | 可选构建期 | L006、L011 |
-| rustc-hash | 2.1.5 | Apache-2.0 OR MIT | 可选构建期 | L087、L026 |
-| bumpalo | 3.20.4 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L088 |
-| crunchy | 0.2.4 | MIT | 未参与当前构建 | L089 |
-| dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | 未参与当前构建 | 上游仓库 |
-| futures-core | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L090、L091 |
-| futures-task | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L090、L091 |
-| futures-util | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L090、L091 |
+| ab_glyph | 0.2.33 | Apache-2.0 | 未参与当前构建 | L032 |
+| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | 未参与当前构建 | L032 |
+| ahash | 0.8.17 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L124 |
+| alsa | 0.11.0 | Apache-2.0/MIT | 未参与当前构建 | L049、L125 |
+| alsa-sys | 0.4.0 | MIT | 未参与当前构建 | L126 |
+| android-activity | 0.6.1 | MIT OR Apache-2.0 | 未参与当前构建 | L127、L032、L031 |
+| android-properties | 0.2.2 | MIT | 未参与当前构建 | L128 |
+| arrayref | 0.3.9 | BSD-2-Clause | 未参与当前构建 | L129 |
+| as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 | 未参与当前构建 | L023、L130 |
+| atomic-waker | 1.1.2 | Apache-2.0 OR MIT | 未参与当前构建 | L006、L001、L131 |
+| bumpalo | 3.20.4 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L132 |
+| calloop | 0.13.0 | MIT | 未参与当前构建 | L133 |
+| calloop-wayland-source | 0.3.0 | MIT | 未参与当前构建 | L134 |
+| crunchy | 0.2.4 | MIT | 未参与当前构建 | L135 |
+| downcast-rs | 1.2.1 | MIT/Apache-2.0 | 未参与当前构建 | L009、L136 |
+| errno | 0.3.15 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L137 |
+| futures-core | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L138、L139 |
+| futures-task | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L138、L139 |
+| futures-util | 0.3.34 | MIT OR Apache-2.0 | 未参与当前构建 | L138、L139 |
+| gethostname | 1.1.0 | Apache-2.0 | 未参与当前构建 | L006 |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 | 未参与当前构建 | L141、L140 |
 | gl_generator | 0.14.0 | Apache-2.0 | 未参与当前构建 | 上游仓库 |
-| glutin_wgl_sys | 0.6.1 | Apache-2.0 | 未参与当前构建 | L092 |
+| glutin_wgl_sys | 0.6.1 | Apache-2.0 | 未参与当前构建 | L142 |
+| hermit-abi | 0.5.3 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L001 |
+| jobserver | 0.1.36 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | khronos_api | 3.1.0 | Apache-2.0 | 未参与当前构建 | 上游仓库 |
+| libredox | 0.1.25 | MIT | 未参与当前构建 | L143 |
+| linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 未参与当前构建 | L006、L144、L001 |
+| linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 未参与当前构建 | L006、L144、L001 |
+| ndk | 0.9.0 | MIT OR Apache-2.0 | 未参与当前构建 | 上游仓库 |
+| ndk-context | 0.1.1 | MIT OR Apache-2.0 | 未参与当前构建 | 上游仓库 |
+| num-derive | 0.4.2 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L011 |
+| num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | 未参与当前构建 | L002、L145、L001 |
+| num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | 未参与当前构建 | L002、L145、L001 |
+| objc2-avf-audio | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 未参与当前构建 | 上游仓库 |
+| objc2-cloud-kit | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-contacts | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-core-data | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-core-image | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-core-location | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 未参与当前构建 | 上游仓库 |
-| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | 未参与当前构建 | L049、L001 |
+| objc2-link-presentation | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-metal | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-quartz-core | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-symbols | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-ui-kit | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-uniform-type-identifiers | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| objc2-user-notifications | 0.2.2 | MIT | 未参与当前构建 | 上游仓库 |
+| orbclient | 0.3.55 | MIT | 未参与当前构建 | L146 |
+| owned_ttf_parser | 0.25.3 | Apache-2.0 | 未参与当前构建 | L032 |
+| percent-encoding | 2.3.2 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L147 |
+| pin-project | 1.2.0 | Apache-2.0 OR MIT | 未参与当前构建 | L049、L001 |
+| pin-project-internal | 1.2.0 | Apache-2.0 OR MIT | 未参与当前构建 | L049、L001 |
+| plain | 0.2.3 | MIT/Apache-2.0 | 未参与当前构建 | L006、L148 |
+| polling | 3.12.0 | Apache-2.0 OR MIT | 未参与当前构建 | L006、L001 |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | 未参与当前构建 | L049、L001 |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | 未参与当前构建 | L049、L001 |
-| redox_syscall | 0.5.18 | MIT | 未参与当前构建 | L093 |
+| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | 未参与当前构建 | L065、L001 |
+| quick-xml | 0.41.0 | MIT | 未参与当前构建 | L149 |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 未参与当前构建 | 上游仓库 |
+| redox_syscall | 0.4.1 | MIT | 未参与当前构建 | L150 |
+| redox_syscall | 0.5.18 | MIT | 未参与当前构建 | L150 |
+| redox_syscall | 0.9.5 | MIT | 未参与当前构建 | L150 |
+| rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 未参与当前构建 | L006、L144、L001 |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 未参与当前构建 | L006、L144、L001 |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | 未参与当前构建 | L002、L001 |
+| scoped-tls | 1.0.1 | MIT/Apache-2.0 | 未参与当前构建 | L006、L015 |
+| sctk-adwaita | 0.10.1 | MIT | 未参与当前构建 | L151 |
 | serde | 1.0.230 | MIT OR Apache-2.0 | 未参与当前构建 | L002、L001 |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 | 未参与当前构建 | L002、L001 |
-| slab | 0.4.12 | MIT | 未参与当前构建 | L094 |
-| slotmap | 1.1.1 | Zlib | 未参与当前构建 | L095 |
-| tokio | 1.54.2 | MIT | 未参与当前构建 | L096 |
-| version_check | 0.9.5 | MIT/Apache-2.0 | 未参与当前构建 | L006、L097 |
+| slab | 0.4.12 | MIT | 未参与当前构建 | L152 |
+| smithay-client-toolkit | 0.19.2 | MIT | 未参与当前构建 | L153 |
+| strict-num | 0.1.1 | MIT | 未参与当前构建 | L154 |
+| thiserror | 1.0.69 | MIT OR Apache-2.0 | 未参与当前构建 | L002、L001 |
+| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | 未参与当前构建 | L002、L001 |
+| tiny-skia | 0.11.4 | BSD-3-Clause | 未参与当前构建 | L155 |
+| tiny-skia-path | 0.11.4 | BSD-3-Clause | 未参与当前构建 | L155 |
+| tokio | 1.54.2 | MIT | 未参与当前构建 | L156 |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | 未参与当前构建 | L157、L158 |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | 未参与当前构建 | L157、L158 |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | 未参与当前构建 | L157、L158 |
 | wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
+| wayland-backend | 0.3.17 | MIT | 未参与当前构建 | L060 |
+| wayland-client | 0.31.15 | MIT | 未参与当前构建 | L060 |
+| wayland-csd-frame | 0.3.0 | MIT | 未参与当前构建 | L074 |
+| wayland-cursor | 0.31.14 | MIT | 未参与当前构建 | L060 |
+| wayland-protocols | 0.32.13 | MIT | 未参与当前构建 | L060 |
+| wayland-protocols-plasma | 0.3.12 | MIT | 未参与当前构建 | L060 |
+| wayland-protocols-wlr | 0.3.12 | MIT | 未参与当前构建 | L060 |
+| wayland-scanner | 0.31.11 | MIT | 未参与当前构建 | L060 |
 | web-sys | 0.3.107 | MIT OR Apache-2.0 | 未参与当前构建 | L006、L015 |
+| web-time | 1.1.0 | MIT OR Apache-2.0 | 未参与当前构建 | L159、L160 |
 | wgpu-core-deps-emscripten | 31.0.1 | MIT OR Apache-2.0 | 未参与当前构建 | L032、L045 |
 | wgpu-core-deps-windows | 31.0.1 | MIT OR Apache-2.0 | 未参与当前构建 | L032、L045 |
-| windows | 0.62.2 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-collections | 0.3.2 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-core | 0.62.2 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-future | 0.3.2 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-implement | 0.60.2 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-interface | 0.59.3 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-link | 0.2.1 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-link | 0.100.0 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-numerics | 0.3.1 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-result | 0.4.1 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-strings | 0.5.1 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| windows-threading | 0.2.1 | MIT OR Apache-2.0 | 未参与当前构建 | L098、L099 |
-| xml-rs | 0.8.29 | MIT | 未参与当前构建 | L100 |
-| zlib-rs | 0.6.10 | Zlib | 未参与当前构建 | L101 |
+| windows | 0.62.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-collections | 0.3.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-core | 0.62.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-future | 0.3.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-implement | 0.60.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-interface | 0.59.3 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-link | 0.2.1 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-link | 0.100.0 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-numerics | 0.3.1 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-result | 0.4.1 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-strings | 0.5.1 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-sys | 0.52.0 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-sys | 0.59.0 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-sys | 0.61.2 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-targets | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows-threading | 0.2.1 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_aarch64_msvc | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_i686_gnu | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_i686_gnullvm | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_i686_msvc | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | 未参与当前构建 | L161、L162 |
+| winnow | 1.0.5 | MIT | 未参与当前构建 | L163 |
+| x11-dl | 2.21.0 | MIT | 未参与当前构建 | L001 |
+| x11rb | 0.13.2 | MIT OR Apache-2.0 | 未参与当前构建 | L023、L164 |
+| x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | 未参与当前构建 | L023、L164 |
+| xcursor | 0.3.12 | MIT | 未参与当前构建 | L165 |
+| xkbcommon-dl | 0.4.2 | MIT | 未参与当前构建 | L166 |
+| xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | 未参与当前构建 | L169、L168、L167 |
+| xml-rs | 0.8.29 | MIT | 未参与当前构建 | L170 |
+| zlib-rs | 0.6.10 | Zlib | 未参与当前构建 | L171 |
 
 本地 cargo registry 中缺少部分 crate 的许可源文件时，上表以 crates.io 元数据许可表达式为准，完整许可文本以上游仓库为准；生成时的具体警告见 `rust-licenses.txt` 末尾。
 <!-- rust-dependencies:end -->

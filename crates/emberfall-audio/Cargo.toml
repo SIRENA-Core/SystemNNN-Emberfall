@@ -1,0 +1,12 @@
+[package]
+name = "emberfall-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Phase 6 desktop audio: cpal output stream fed by a lock-protected ring
+# buffer that the game thread fills from `emberfall::Audio::pull`.
+[dependencies]
+cpal.workspace = true

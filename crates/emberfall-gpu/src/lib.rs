@@ -16,6 +16,12 @@
 pub mod compose;
 pub mod layer_compose;
 
+#[cfg(not(target_os = "android"))]
+pub mod host;
+
+#[cfg(not(target_os = "android"))]
+pub use host::{HeadlessPresenter, WindowPresenter};
+
 pub use layer_compose::{
     EfRenderLayerOp, EfRenderRect, EF_RENDER_BACKEND_ABI, EF_RENDER_OP_PICTURE, EF_RENDER_OP_TINT,
 };

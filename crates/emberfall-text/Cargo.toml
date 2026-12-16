@@ -1,0 +1,14 @@
+[package]
+name = "emberfall-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Phase 6 desktop text stack (D6): byte decoding (`sjis_ext.bin` tunnel +
+# CP932 ordinary runs) and the cosmic-text/swash message plane renderer.
+[dependencies]
+encoding_rs.workspace = true
+serde_json.workspace = true
+cosmic-text.workspace = true

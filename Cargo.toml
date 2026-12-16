@@ -6,6 +6,9 @@ members = [
     "crates/emberfall-host",
     "crates/emberfall-gpu",
     "crates/emberfall-android",
+    "crates/emberfall-audio",
+    "crates/emberfall-text",
+    "crates/emberfall-desktop",
 ]
 
 [workspace.package]
@@ -18,6 +21,9 @@ license = "GPL-2.0-only"
 # Workspace-internal crates.
 nnn-sys = { path = "crates/nnn-sys" }
 emberfall = { path = "crates/emberfall" }
+emberfall-gpu = { path = "crates/emberfall-gpu" }
+emberfall-audio = { path = "crates/emberfall-audio" }
+emberfall-text = { path = "crates/emberfall-text" }
 
 # GPU stack (D8): pinned to one wgpu release and confined to emberfall-gpu.
 # Feature names verified against wgpu 31.0.1 on crates.io: vulkan, gles, wgsl
@@ -27,9 +33,18 @@ wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan", "g
 pollster = "=1.0.1"
 raw-window-handle = "=0.6.2"
 
-# Phase 6 desktop crates, declared up front but not yet consumed by any member.
-# (winit 0.31 is still a beta; 0.30 is the current stable line.)
-cosmic-text = "0.19.0"
+# Phase 6 desktop crates (winit 0.31 is still a beta; 0.30 is the current
+# stable line). cosmic-text keeps the default `swash` rasterizer but drops the
+# fontconfig dependency: fontdb scans the system font directories itself on
+# the host platforms this desktop crate targets.
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 swash = "0.2.11"
 cpal = "0.18.2"
 winit = "0.30.13"
+# Shared with crates/emberfall (CP932 filename encoder); also used by
+# emberfall-text for ordinary run decoding.
+encoding_rs = "=0.8.35"
+# Bounded UIF text-configuration parsing for emberfall-text.
+serde_json = "=1.0.154"
+# PNG capture output for emberfall-desktop.
+png = "=0.18.1"
