@@ -1,6 +1,7 @@
 #include "emberfall/game_session.hpp"
 #include "emberfall/story_compositor.hpp"
 #include "frame_pixels.hpp"
+#include "gpu_present.hpp"
 #include "resource_names_jni.hpp"
 #include "surface_binding.hpp"
 #include "native_window_buffer.hpp"
@@ -194,6 +195,17 @@ jlong present(Player& p) {
         const auto& src=p.static_title.rgb.empty() ? p.game->surface() : p.static_title;
         jlong queued_at=0;
         p.surface->submit([&](ANativeWindow* window) {
+            {
+                // Sample the monotonic clock before presenting so the
+                // SurfaceTexture timestamp is never older than the queued_at
+                // value returned to Java (quickLoadNotice check).
+                const auto now=std::chrono::steady_clock::now().time_since_epoch();
+                if (emberfall::android::try_gpu_present(window,src)) {
+                    p.repaint=false;
+                    queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+                    return;
+                }
+            }
             if (p.window_geometry_pending) {
                 if (ANativeWindow_setBuffersGeometry(window,static_cast<int>(p.width),static_cast<int>(p.height),WINDOW_FORMAT_RGBA_8888)!=0)
                     return;
@@ -226,6 +238,16 @@ jlong present(Player& p) {
         [&](const emberfall::render::Surface& src) {
             bool posted=false;
             p.surface->submit([&](ANativeWindow* window) {
+                {
+                    // Sample the monotonic clock before presenting so the
+                    // SurfaceTexture timestamp is never older than queued_at.
+                    const auto now=std::chrono::steady_clock::now().time_since_epoch();
+                    if (emberfall::android::try_gpu_present(window,src)) {
+                        posted=true;
+                        queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+                        return;
+                    }
+                }
                 if (p.window_geometry_pending) {
                     if (ANativeWindow_setBuffersGeometry(window,static_cast<int>(p.width),static_cast<int>(p.height),WINDOW_FORMAT_RGBA_8888)!=0)
                         return;

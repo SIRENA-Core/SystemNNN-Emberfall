@@ -23,6 +23,9 @@ emberfall = { path = "crates/emberfall" }
 # Feature names verified against wgpu 31.0.1 on crates.io: vulkan, gles, wgsl
 # and std all exist. Unused entries stay out of Cargo.lock.
 wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+# Presenter support crates (Android targets only, consumed by emberfall-gpu).
+pollster = "=1.0.1"
+raw-window-handle = "=0.6.2"
 
 # Phase 6 desktop crates, declared up front but not yet consumed by any member.
 # (winit 0.31 is still a beta; 0.30 is the current stable line.)

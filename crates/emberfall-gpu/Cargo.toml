@@ -5,3 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+# wgpu is confined to Android targets: host builds keep only the pure pixel
+# helpers and unit tests (D8: wgpu pinned to =31.0.1 in the workspace manifest).
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu.workspace = true
+pollster.workspace = true
+raw-window-handle.workspace = true

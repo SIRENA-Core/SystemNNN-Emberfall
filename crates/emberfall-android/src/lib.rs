@@ -20,8 +20,53 @@ use jni::{EnvUnowned, Outcome};
 
 pub mod legacy_trampolines;
 
+/// C ABI exports of the `emberfall-gpu` wgpu presenter (Phase 2b).
+///
+/// rustc's cdylib export list only covers `#[no_mangle]` symbols defined in
+/// the root crate; symbols in dependency rlibs are linked but kept local.
+/// These thin root-crate wrappers are what `gpu_present.hpp` calls, and each
+/// forwards to the implementation in `emberfall-gpu` (which also runs
+/// `catch_unwind` and returns 0 on any error so C++ falls back to software).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn ef_android_wgpu_present(
+    window: *mut std::ffi::c_void,
+    rgb: *const u8,
+    width: u32,
+    height: u32,
+) -> i32 {
+    unsafe { emberfall_gpu::present_frame_ffi(window, rgb, width, height) }
+}
+
+/// Drops the wgpu Surface bound to `window`; called by C++ before releasing
+/// the `ANativeWindow` reference.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn ef_android_wgpu_release(window: *mut std::ffi::c_void) {
+    unsafe { emberfall_gpu::release_surface_ffi(window) }
+}
+
 /// Returned when a panic or JNI string conversion failure is caught.
 const FAILURE: i32 = -1;
+
+/// `JNI_VERSION_1_6`; `JNI_OnLoad` must return a valid JNI version on every
+/// path, otherwise `System.loadLibrary("systemnnn")` fails.
+const JNI_VERSION_1_6: jni::sys::jint = 0x0001_0006;
+
+/// JNI library entry point (the legacy C++ sources do not define one).
+/// Keeps the `emberfall-gpu` C ABI exports (`ef_android_wgpu_present` /
+/// `ef_android_wgpu_release`) referenced from the cdylib root so section GC
+/// and symbol pruning retain them. GPU initialization stays lazy (first
+/// presented frame), never in `JNI_OnLoad`. Panics are caught and still
+/// return a valid JNI version.
+#[no_mangle]
+pub extern "system" fn JNI_OnLoad(
+    _vm: *mut std::ffi::c_void,
+    _reserved: *mut std::ffi::c_void,
+) -> jni::sys::jint {
+    let _ = catch_unwind(|| emberfall_gpu::link_anchor());
+    JNI_VERSION_1_6
+}
 
 #[no_mangle]
 pub extern "system" fn Java_com_emberfall_smoke_Smoke_nativeAbiVersion<'local>(

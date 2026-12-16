@@ -55,7 +55,7 @@ if(EMBERFALL_ANDROID_LEGACY_JNI)
         "${EMBERFALL_PLAYER_SOURCE_DIR}/movie_jni.cpp"
     )
     target_compile_features(emberfall-legacy-jni PRIVATE cxx_std_17)
-    target_compile_definitions(emberfall-legacy-jni PRIVATE EF_LEGACY_JNI=1)
+    target_compile_definitions(emberfall-legacy-jni PRIVATE EF_LEGACY_JNI=1 EF_GPU_PRESENTER=1)
     set_target_properties(emberfall-legacy-jni PROPERTIES
         CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
     target_include_directories(emberfall-legacy-jni PRIVATE

@@ -12,4 +12,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 emberfall.workspace = true
+emberfall-gpu = { path = "../emberfall-gpu" }
 jni = "0.22.5"
