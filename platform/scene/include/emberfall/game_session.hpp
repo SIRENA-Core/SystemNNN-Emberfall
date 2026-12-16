@@ -199,8 +199,14 @@ public:
         const render::Surface* scene=nullptr;
         const render::MessagePlane* plane=nullptr;
         std::uint64_t plane_revision=0;
+        // Phase 4: when scene_gpu is set the scene is described by scene_ops
+        // (full-canvas GPU passes) instead of scene->rgb; scene only carries
+        // the canvas dimensions and its pixels must not be read.
+        const render::GpuLayerOp* scene_ops=nullptr;
+        std::uint32_t scene_op_count=0;
         bool has_plane=false;
         bool has_floating=false;
+        bool scene_gpu=false;
         bool eligible=false;
     };
     GpuStoryFrame prepare_gpu_story_frame();

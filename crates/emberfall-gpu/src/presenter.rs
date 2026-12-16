@@ -39,6 +39,7 @@ use raw_window_handle::{
 };
 
 use crate::compose;
+use crate::layer_compose::{EfRenderLayerOp, LayerComposeState};
 use crate::{rgb8_to_rgba8, MAX_FRAME_DIMENSION};
 
 const LOG_TAG: &[u8] = b"EmberfallGpu\0";
@@ -158,6 +159,9 @@ struct WindowSurface {
     dummy_view: wgpu::TextureView,
     clean: Option<CleanTarget>,
     plane: Option<PlaneCache>,
+    /// Phase 4: GPU layer op pipelines + cached picture textures + ping-pong
+    /// scene targets.
+    layer: LayerComposeState,
     /// Set when the last successfully presented frame was a story GPU clean
     /// frame; cleared by any other present attempt, window switch or release.
     clean_valid: bool,
@@ -166,6 +170,13 @@ struct WindowSurface {
 struct StoryOutcome {
     plane_uploaded: bool,
     plane_reused: bool,
+}
+
+struct StoryOpsOutcome {
+    story: StoryOutcome,
+    texture_uploads: u32,
+    texture_reused: u32,
+    op_count: u32,
 }
 
 struct Stats {
@@ -177,6 +188,11 @@ struct Stats {
     plane_uploads: u64,
     plane_reused: u64,
     readbacks: u64,
+    scene_gpu: u64,
+    scene_legacy: u64,
+    layer_ops: u64,
+    layer_uploads: u64,
+    layer_reused: u64,
 }
 
 impl Stats {
@@ -190,6 +206,11 @@ impl Stats {
             plane_uploads: 0,
             plane_reused: 0,
             readbacks: 0,
+            scene_gpu: 0,
+            scene_legacy: 0,
+            layer_ops: 0,
+            layer_uploads: 0,
+            layer_reused: 0,
         }
     }
 
@@ -234,7 +255,7 @@ impl Presenter {
         android_log::write(
             LOG_INFO,
             &format!(
-                "present frames={frames} avg_us={average_us} last_us={} extent={}x{} format={:?} failures={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={}",
+                "present frames={frames} avg_us={average_us} last_us={} extent={}x{} format={:?} failures={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={} scene_gpu={} scene_legacy={} layer_ops={} layer_uploads={} layer_reused={}",
                 last_ns / 1_000,
                 active.config.width,
                 active.config.height,
@@ -245,6 +266,11 @@ impl Presenter {
                 stats.plane_uploads,
                 stats.plane_reused,
                 stats.readbacks,
+                stats.scene_gpu,
+                stats.scene_legacy,
+                stats.layer_ops,
+                stats.layer_uploads,
+                stats.layer_reused,
             ),
         );
     }
@@ -371,6 +397,7 @@ impl Presenter {
                 let elapsed_ns = started.elapsed().as_nanos();
                 self.stats.frames += 1;
                 self.stats.story_gpu += 1;
+                self.stats.scene_legacy += 1;
                 if info.plane_uploaded {
                     self.stats.plane_uploads += 1;
                 }
@@ -389,6 +416,72 @@ impl Presenter {
                 }
                 self.stats
                     .record_failure(&format!("story present failed: {error}"));
+                0
+            }
+        }
+    }
+
+    /// Phase 4 story ops path: composes the scene from `ops` on the GPU and
+    /// then runs the same plane/floating composition as `present_story`.
+    #[allow(clippy::too_many_arguments)]
+    fn present_story_ops(
+        &mut self,
+        window: *mut c_void,
+        ops: &[EfRenderLayerOp],
+        width: u32,
+        height: u32,
+        plane: Option<&[u8]>,
+        has_plane: bool,
+        floating: Option<&[u8]>,
+        plane_revision: u64,
+    ) -> i32 {
+        if !self.ensure_active(window, width, height) {
+            return 0;
+        }
+
+        let started = Instant::now();
+        let outcome = {
+            let core = self.core.as_ref().expect("core initialized");
+            let active = self.active.as_mut().expect("surface initialized");
+            active.present_story_ops(
+                &core.device,
+                &core.queue,
+                ops,
+                width,
+                height,
+                plane,
+                has_plane,
+                floating,
+                plane_revision,
+            )
+        };
+        match outcome {
+            Ok(info) => {
+                let elapsed_ns = started.elapsed().as_nanos();
+                self.stats.frames += 1;
+                self.stats.story_gpu += 1;
+                self.stats.scene_gpu += 1;
+                self.stats.layer_ops += u64::from(info.op_count);
+                self.stats.layer_uploads += u64::from(info.texture_uploads);
+                self.stats.layer_reused += u64::from(info.texture_reused);
+                if info.story.plane_uploaded {
+                    self.stats.plane_uploads += 1;
+                }
+                if info.story.plane_reused {
+                    self.stats.plane_reused += 1;
+                }
+                self.stats.total_present_ns += elapsed_ns;
+                if self.stats.frames % FRAME_LOG_INTERVAL == 0 {
+                    self.log_stats(elapsed_ns);
+                }
+                1
+            }
+            Err(error) => {
+                if let Some(active) = self.active.as_mut() {
+                    active.clean_valid = false;
+                }
+                self.stats
+                    .record_failure(&format!("story ops present failed: {error}"));
                 0
             }
         }
@@ -477,13 +570,18 @@ impl Presenter {
             android_log::write(
                 LOG_INFO,
                 &format!(
-                    "released window={addr:#x} total_frames={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={}",
+                    "released window={addr:#x} total_frames={} story_gpu={} legacy={} plane_uploads={} plane_reused={} readbacks={} scene_gpu={} scene_legacy={} layer_ops={} layer_uploads={} layer_reused={}",
                     self.stats.frames,
                     self.stats.story_gpu,
                     self.stats.legacy,
                     self.stats.plane_uploads,
                     self.stats.plane_reused,
                     self.stats.readbacks,
+                    self.stats.scene_gpu,
+                    self.stats.scene_legacy,
+                    self.stats.layer_ops,
+                    self.stats.layer_uploads,
+                    self.stats.layer_reused,
                 ),
             );
         }
@@ -550,10 +648,22 @@ pub fn anchor() {
     let present: unsafe fn(*mut c_void, *const u8, u32, u32) -> i32 = present_frame_ffi;
     let present_story: unsafe fn(*mut c_void, u32, u32, *const u8, *const u8, u32, *const u8, u64) -> i32 =
         present_story_ffi;
+    let present_story_ops: unsafe fn(
+        *mut c_void,
+        u32,
+        u32,
+        *const EfRenderLayerOp,
+        u32,
+        *const u8,
+        u32,
+        *const u8,
+        u64,
+    ) -> i32 = present_story_ops_ffi;
     let readback: unsafe fn(*mut u8, usize, *mut u32, *mut u32) -> i32 = readback_clean_ffi;
     let release: unsafe fn(*mut c_void) = release_surface_ffi;
     std::hint::black_box(present);
     std::hint::black_box(present_story);
+    std::hint::black_box(present_story_ops);
     std::hint::black_box(readback);
     std::hint::black_box(release);
 }
@@ -627,6 +737,51 @@ pub unsafe fn present_story_ffi(
         Ok(value) => value,
         Err(_) => {
             android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present_story");
+            0
+        }
+    }
+}
+
+/// Phase 4 GPU layer ops entry: renders `ops` into the scene texture
+/// (`scene = ops(black)`), then reuses the Phase 3 pipeline
+/// (`clean = scene ⊕ plane`, `display = clean ⊕ floating -> swap chain`).
+///
+/// `ops` is an array of `op_count` `ef_render_layer_op` commands pointing at
+/// straight RGBA8 crop textures that stay valid for the duration of the call.
+/// Returns 1 when the frame was submitted, 0 to fall back to the software path.
+///
+/// # Safety
+/// `window` must be a live `ANativeWindow*`; `ops` must point to `op_count`
+/// readable structs; picture ops must carry valid `texture_rgba` buffers;
+/// plane/floating pointers follow the same contract as `present_story_ffi`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn present_story_ops_ffi(
+    window: *mut c_void,
+    width: u32,
+    height: u32,
+    ops: *const EfRenderLayerOp,
+    op_count: u32,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        present_story_ops_entry(
+            window,
+            width,
+            height,
+            ops,
+            op_count,
+            plane_rgba,
+            has_plane,
+            floating_rgba,
+            plane_revision,
+        )
+    })) {
+        Ok(value) => value,
+        Err(_) => {
+            android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present_story_ops");
             0
         }
     }
@@ -753,6 +908,68 @@ fn present_story_entry(
     state.present_story(
         window,
         scene,
+        width,
+        height,
+        plane,
+        has_plane != 0,
+        floating,
+        plane_revision,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn present_story_ops_entry(
+    window: *mut c_void,
+    width: u32,
+    height: u32,
+    ops: *const EfRenderLayerOp,
+    op_count: u32,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    if window.is_null()
+        || width == 0
+        || height == 0
+        || width > MAX_FRAME_DIMENSION
+        || height > MAX_FRAME_DIMENSION
+        || (ops.is_null() && op_count != 0)
+        || op_count > 65536
+    {
+        return 0;
+    }
+    let Some(pixels) = (width as usize).checked_mul(height as usize) else {
+        return 0;
+    };
+    let Some(rgba_len) = pixels.checked_mul(4) else {
+        return 0;
+    };
+    let plane = if has_plane != 0 {
+        if plane_rgba.is_null() {
+            return 0;
+        }
+        // SAFETY: caller guarantees `width * height * 4` readable bytes.
+        Some(unsafe { std::slice::from_raw_parts(plane_rgba, rgba_len) })
+    } else {
+        None
+    };
+    let floating = if floating_rgba.is_null() {
+        None
+    } else {
+        // SAFETY: caller guarantees `width * height * 4` readable bytes.
+        Some(unsafe { std::slice::from_raw_parts(floating_rgba, rgba_len) })
+    };
+    let ops_slice: &[EfRenderLayerOp] = if op_count == 0 {
+        &[]
+    } else {
+        // SAFETY: caller guarantees `op_count` readable structs.
+        unsafe { std::slice::from_raw_parts(ops, op_count as usize) }
+    };
+    let mut state = lock_state();
+    state.present_story_ops(
+        window,
+        ops_slice,
         width,
         height,
         plane,
@@ -902,6 +1119,7 @@ fn build_window_surface(
     );
     upload_rgba8(&core.queue, &dummy_texture, &[0, 0, 0, 0], 1, 1);
     let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let layer = LayerComposeState::new(&core.device);
 
     android_log::write(
         LOG_INFO,
@@ -937,6 +1155,7 @@ fn build_window_surface(
         dummy_view,
         clean: None,
         plane: None,
+        layer,
         clean_valid: false,
     })
 }
@@ -1309,179 +1528,96 @@ impl WindowSurface {
         plane_revision: u64,
     ) -> Result<StoryOutcome, String> {
         self.upload_source(device, queue, scene_rgb, width, height);
-        if self.config.width != width || self.config.height != height {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(device, &self.config);
-        }
-
-        // Offscreen clean target: rebuilt when the logical canvas size changes.
-        let needs_clean = match self.clean.as_ref() {
-            Some(clean) => clean.width != width || clean.height != height,
-            None => true,
-        };
-        if needs_clean {
-            let texture = create_rgba_texture(
-                device,
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                width,
-                height,
-                "emberfall-clean-target",
-                wgpu::TextureFormat::Rgba8Unorm,
-            );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.clean = Some(CleanTarget {
-                width,
-                height,
-                texture,
-                view,
-            });
-            self.clean_valid = false;
-        }
-
-        // Message / floating plane cache keyed by revision, geometry and flags.
-        let has_floating = floating_rgba.is_some();
-        let mut plane_uploaded = false;
-        let mut plane_reused = false;
-        if has_plane || has_floating {
-            let cache_hit = match self.plane.as_ref() {
-                Some(cache) => {
-                    cache.width == width
-                        && cache.height == height
-                        && cache.revision == plane_revision
-                        && cache.has_plane == has_plane
-                        && cache.has_floating == has_floating
-                }
-                None => false,
-            };
-            if cache_hit {
-                plane_reused = true;
-            } else {
-                let plane = if has_plane {
-                    let data =
-                        plane_rgba.ok_or_else(|| "missing message plane pixels".to_string())?;
-                    let texture = create_rgba_texture(
-                        device,
-                        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        width,
-                        height,
-                        "emberfall-plane-texture",
-                        wgpu::TextureFormat::Rgba8Unorm,
-                    );
-                    upload_rgba8(queue, &texture, data, width, height);
-                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    PlaneImageView::Owned { texture, view }
-                } else {
-                    PlaneImageView::Dummy
-                };
-                let floating = if has_floating {
-                    let data =
-                        floating_rgba.ok_or_else(|| "missing floating plane pixels".to_string())?;
-                    let texture = create_rgba_texture(
-                        device,
-                        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        width,
-                        height,
-                        "emberfall-floating-texture",
-                        wgpu::TextureFormat::Rgba8Unorm,
-                    );
-                    upload_rgba8(queue, &texture, data, width, height);
-                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                    PlaneImageView::Owned { texture, view }
-                } else {
-                    PlaneImageView::Dummy
-                };
-                self.plane = Some(PlaneCache {
-                    width,
-                    height,
-                    revision: plane_revision,
-                    has_plane,
-                    has_floating,
-                    plane,
-                    floating,
-                });
-                plane_uploaded = true;
-            }
-        } else if self.plane.is_some() {
-            self.plane = None;
-        }
-
-        compose::write_compose_params(queue, &self.clean_params, has_plane);
-        compose::write_compose_params(queue, &self.display_params, has_floating);
-
-        let source = self
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("emberfall-story-encoder"),
+        });
+        let source_view = &self
             .source
             .as_ref()
-            .ok_or_else(|| "missing source texture".to_string())?;
-        let clean = self
-            .clean
-            .as_ref()
-            .ok_or_else(|| "missing clean target".to_string())?;
-        let dummy = &self.dummy_view;
-        let plane_view = match self.plane.as_ref() {
-            Some(cache) => cache.plane.view(dummy),
-            None => dummy,
-        };
-        let floating_view = match self.plane.as_ref() {
-            Some(cache) => cache.floating.view(dummy),
-            None => dummy,
-        };
-        let clean_group = compose::create_compose_bind_group(
+            .ok_or_else(|| "missing source texture".to_string())?
+            .view;
+        let (outcome, frame) = finish_story_present(
             device,
+            queue,
+            &self.surface,
+            &mut self.config,
             &self.compose_layout,
-            &source.view,
-            plane_view,
+            &self.compose_clean_pipeline,
+            &self.compose_display_pipeline,
             &self.clean_params,
-        );
-        let display_group = compose::create_compose_bind_group(
-            device,
-            &self.compose_layout,
-            &clean.view,
-            floating_view,
             &self.display_params,
-        );
-
-        let frame = self.acquire_frame(device)?;
-        {
-            let view = frame
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("emberfall-story-encoder"),
-            });
-            for (target, pipeline, group) in [
-                (&clean.view, &self.compose_clean_pipeline, &clean_group),
-                (&view, &self.compose_display_pipeline, &display_group),
-            ] {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("emberfall-story-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            queue.submit(Some(encoder.finish()));
-        }
+            &self.dummy_view,
+            &mut self.plane,
+            &mut self.clean,
+            &mut self.clean_valid,
+            source_view,
+            width,
+            height,
+            plane_rgba,
+            has_plane,
+            floating_rgba,
+            plane_revision,
+            &mut encoder,
+        )?;
+        queue.submit(Some(encoder.finish()));
         queue.present(frame);
         self.clean_valid = true;
-        Ok(StoryOutcome {
-            plane_uploaded,
-            plane_reused,
+        Ok(outcome)
+    }
+
+    /// Phase 4: composes the scene texture from `ops`, then runs the shared
+    /// clean/display composition (`scene ⊕ plane -> clean`, `clean ⊕ floating`).
+    #[allow(clippy::too_many_arguments)]
+    fn present_story_ops(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ops: &[EfRenderLayerOp],
+        width: u32,
+        height: u32,
+        plane_rgba: Option<&[u8]>,
+        has_plane: bool,
+        floating_rgba: Option<&[u8]>,
+        plane_revision: u64,
+    ) -> Result<StoryOpsOutcome, String> {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("emberfall-story-ops-encoder"),
+        });
+        let layer_outcome = self
+            .layer
+            .render_ops(device, queue, &mut encoder, width, height, ops)?;
+        let scene_view = self.layer.scene_view(layer_outcome.target_index);
+        let (outcome, frame) = finish_story_present(
+            device,
+            queue,
+            &self.surface,
+            &mut self.config,
+            &self.compose_layout,
+            &self.compose_clean_pipeline,
+            &self.compose_display_pipeline,
+            &self.clean_params,
+            &self.display_params,
+            &self.dummy_view,
+            &mut self.plane,
+            &mut self.clean,
+            &mut self.clean_valid,
+            scene_view,
+            width,
+            height,
+            plane_rgba,
+            has_plane,
+            floating_rgba,
+            plane_revision,
+            &mut encoder,
+        )?;
+        queue.submit(Some(encoder.finish()));
+        queue.present(frame);
+        self.clean_valid = true;
+        Ok(StoryOpsOutcome {
+            story: outcome,
+            texture_uploads: layer_outcome.texture_uploads,
+            texture_reused: layer_outcome.texture_reused,
+            op_count: ops.len() as u32,
         })
     }
 
@@ -1511,4 +1647,226 @@ impl WindowSurface {
             Current::Validation => Err("surface validation error".to_string()),
         }
     }
+}
+
+fn acquire_surface_frame(
+    surface: &wgpu::Surface<'static>,
+    config: &mut wgpu::SurfaceConfiguration,
+    device: &wgpu::Device,
+) -> Result<wgpu::SurfaceTexture, String> {
+    use wgpu::CurrentSurfaceTexture as Current;
+    match surface.get_current_texture() {
+        Current::Success(texture) | Current::Suboptimal(texture) => Ok(texture),
+        Current::Lost | Current::Outdated => {
+            surface.configure(device, config);
+            match surface.get_current_texture() {
+                Current::Success(texture) | Current::Suboptimal(texture) => Ok(texture),
+                Current::Lost | Current::Outdated => {
+                    Err("surface lost/outdated after reconfigure".to_string())
+                }
+                Current::Timeout => Err("surface timeout after reconfigure".to_string()),
+                Current::Occluded => Err("surface occluded after reconfigure".to_string()),
+                Current::Validation => {
+                    Err("surface validation error after reconfigure".to_string())
+                }
+            }
+        }
+        Current::Timeout => Err("surface timeout".to_string()),
+        Current::Occluded => Err("surface occluded".to_string()),
+        Current::Validation => Err("surface validation error".to_string()),
+    }
+}
+
+/// Shared Phase 3/4 story composition: configures the surface/clean target,
+/// updates the message/floating plane cache, encodes `clean = scene ⊕ plane`
+/// and `display = clean ⊕ floating` passes into `encoder`, and returns the
+/// acquired swap-chain frame for the caller to submit/present. `scene_view`
+/// must be an `Rgba8Unorm` view of `width x height`.
+#[allow(clippy::too_many_arguments)]
+fn finish_story_present(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    surface: &wgpu::Surface<'static>,
+    config: &mut wgpu::SurfaceConfiguration,
+    compose_layout: &wgpu::BindGroupLayout,
+    clean_pipeline: &wgpu::RenderPipeline,
+    display_pipeline: &wgpu::RenderPipeline,
+    clean_params: &wgpu::Buffer,
+    display_params: &wgpu::Buffer,
+    dummy: &wgpu::TextureView,
+    plane_cache: &mut Option<PlaneCache>,
+    clean: &mut Option<CleanTarget>,
+    clean_valid: &mut bool,
+    scene_view: &wgpu::TextureView,
+    width: u32,
+    height: u32,
+    plane_rgba: Option<&[u8]>,
+    has_plane: bool,
+    floating_rgba: Option<&[u8]>,
+    plane_revision: u64,
+    encoder: &mut wgpu::CommandEncoder,
+) -> Result<(StoryOutcome, wgpu::SurfaceTexture), String> {
+    if config.width != width || config.height != height {
+        config.width = width;
+        config.height = height;
+        surface.configure(device, config);
+    }
+
+    // Offscreen clean target: rebuilt when the logical canvas size changes.
+    let needs_clean = match clean.as_ref() {
+        Some(item) => item.width != width || item.height != height,
+        None => true,
+    };
+    if needs_clean {
+        let texture = create_rgba_texture(
+            device,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            width,
+            height,
+            "emberfall-clean-target",
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        *clean = Some(CleanTarget {
+            width,
+            height,
+            texture,
+            view,
+        });
+        *clean_valid = false;
+    }
+
+    // Message / floating plane cache keyed by revision, geometry and flags.
+    let has_floating = floating_rgba.is_some();
+    let mut plane_uploaded = false;
+    let mut plane_reused = false;
+    if has_plane || has_floating {
+        let cache_hit = match plane_cache.as_ref() {
+            Some(cache) => {
+                cache.width == width
+                    && cache.height == height
+                    && cache.revision == plane_revision
+                    && cache.has_plane == has_plane
+                    && cache.has_floating == has_floating
+            }
+            None => false,
+        };
+        if cache_hit {
+            plane_reused = true;
+        } else {
+            let plane = if has_plane {
+                let data =
+                    plane_rgba.ok_or_else(|| "missing message plane pixels".to_string())?;
+                let texture = create_rgba_texture(
+                    device,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    width,
+                    height,
+                    "emberfall-plane-texture",
+                    wgpu::TextureFormat::Rgba8Unorm,
+                );
+                upload_rgba8(queue, &texture, data, width, height);
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                PlaneImageView::Owned { texture, view }
+            } else {
+                PlaneImageView::Dummy
+            };
+            let floating = if has_floating {
+                let data =
+                    floating_rgba.ok_or_else(|| "missing floating plane pixels".to_string())?;
+                let texture = create_rgba_texture(
+                    device,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    width,
+                    height,
+                    "emberfall-floating-texture",
+                    wgpu::TextureFormat::Rgba8Unorm,
+                );
+                upload_rgba8(queue, &texture, data, width, height);
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                PlaneImageView::Owned { texture, view }
+            } else {
+                PlaneImageView::Dummy
+            };
+            *plane_cache = Some(PlaneCache {
+                width,
+                height,
+                revision: plane_revision,
+                has_plane,
+                has_floating,
+                plane,
+                floating,
+            });
+            plane_uploaded = true;
+        }
+    } else if plane_cache.is_some() {
+        *plane_cache = None;
+    }
+
+    compose::write_compose_params(queue, clean_params, has_plane);
+    compose::write_compose_params(queue, display_params, has_floating);
+
+    let clean_target = clean
+        .as_ref()
+        .ok_or_else(|| "missing clean target".to_string())?;
+    let plane_view = match plane_cache.as_ref() {
+        Some(cache) => cache.plane.view(dummy),
+        None => dummy,
+    };
+    let floating_view = match plane_cache.as_ref() {
+        Some(cache) => cache.floating.view(dummy),
+        None => dummy,
+    };
+    let clean_group = compose::create_compose_bind_group(
+        device,
+        compose_layout,
+        scene_view,
+        plane_view,
+        clean_params,
+    );
+    let display_group = compose::create_compose_bind_group(
+        device,
+        compose_layout,
+        &clean_target.view,
+        floating_view,
+        display_params,
+    );
+
+    let frame = acquire_surface_frame(surface, config, device)?;
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    for (target, pipeline, group) in [
+        (&clean_target.view, clean_pipeline, &clean_group),
+        (&view, display_pipeline, &display_group),
+    ] {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("emberfall-story-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    Ok((
+        StoryOutcome {
+            plane_uploaded,
+            plane_reused,
+        },
+        frame,
+    ))
 }

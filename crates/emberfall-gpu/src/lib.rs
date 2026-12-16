@@ -14,6 +14,11 @@
 //! covered by headless byte-for-byte tests (`compose::tests`).
 
 pub mod compose;
+pub mod layer_compose;
+
+pub use layer_compose::{
+    EfRenderLayerOp, EfRenderRect, EF_RENDER_BACKEND_ABI, EF_RENDER_OP_PICTURE, EF_RENDER_OP_TINT,
+};
 
 /// Upper bound on the logical frame dimensions accepted by the presenter.
 /// Matches the default WebGPU `max_texture_dimension_2d` limit requested for
@@ -51,7 +56,8 @@ mod presenter;
 
 #[cfg(target_os = "android")]
 pub use presenter::{
-    present_frame_ffi, present_story_ffi, readback_clean_ffi, release_surface_ffi,
+    present_frame_ffi, present_story_ffi, present_story_ops_ffi, readback_clean_ffi,
+    release_surface_ffi,
 };
 
 #[cfg(test)]

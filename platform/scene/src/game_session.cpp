@@ -6114,13 +6114,19 @@ GameSession::GpuStoryFrame GameSession::prepare_gpu_story_frame() {
     GpuStoryFrame frame{};
     auto& d=*data_;
     if (d.ui_mode || d.frame.wait==Wait::NativePanel) return frame;
-    const auto view=d.renderer->prepare_gpu_story();
+    // The PC mini-CG "without message" thumbnail reads composed_scene() (the
+    // CPU output_) synchronously after present, so keep the CPU scene base for
+    // that configuration and only use GPU scene ops when it is not active.
+    const auto view=d.renderer->prepare_gpu_story(!d.pc_thumbnail_without_message());
     if (!view.eligible) return frame;
     frame.scene=view.scene;
     frame.plane=view.plane;
     frame.plane_revision=view.plane_revision;
+    frame.scene_ops=view.scene_ops;
+    frame.scene_op_count=view.scene_op_count;
     frame.has_plane=view.plane && !view.plane->rgba.empty();
     frame.has_floating=view.plane && !view.plane->floating_rgba.empty();
+    frame.scene_gpu=view.scene_gpu;
     frame.eligible=true;
     return frame;
 }

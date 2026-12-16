@@ -67,6 +67,38 @@ pub unsafe extern "C" fn ef_android_wgpu_present_story(
     }
 }
 
+/// Phase 4 GPU layer ops export: composes `scene = ops(black)` into a scene
+/// texture, then `clean = scene ⊕ plane` and `display = clean ⊕ floating`.
+/// `ops` points to `op_count` `ef_render_layer_op` records (layout checked in
+/// `emberfall-gpu::layer_compose`). Returns 1 on success, 0 on fallback.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn ef_android_wgpu_present_story_ops(
+    window: *mut std::ffi::c_void,
+    width: u32,
+    height: u32,
+    ops: *const emberfall_gpu::EfRenderLayerOp,
+    op_count: u32,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    unsafe {
+        emberfall_gpu::present_story_ops_ffi(
+            window,
+            width,
+            height,
+            ops,
+            op_count,
+            plane_rgba,
+            has_plane,
+            floating_rgba,
+            plane_revision,
+        )
+    }
+}
+
 /// Copies the clean texture of the last story GPU frame back as RGB8. Returns
 /// 1 on success; with valid clean state but insufficient capacity returns 0
 /// and still reports `out_width`/`out_height`.
@@ -100,11 +132,11 @@ const JNI_VERSION_1_6: jni::sys::jint = 0x0001_0006;
 
 /// JNI library entry point (the legacy C++ sources do not define one).
 /// Keeps the `emberfall-gpu` C ABI exports (`ef_android_wgpu_present` /
-/// `ef_android_wgpu_present_story` / `ef_android_gpu_readback_clean` /
-/// `ef_android_wgpu_release`) referenced from the cdylib root so section GC
-/// and symbol pruning retain them. GPU initialization stays lazy (first
-/// presented frame), never in `JNI_OnLoad`. Panics are caught and still
-/// return a valid JNI version.
+/// `ef_android_wgpu_present_story` / `ef_android_wgpu_present_story_ops` /
+/// `ef_android_gpu_readback_clean` / `ef_android_wgpu_release`) referenced
+/// from the cdylib root so section GC and symbol pruning retain them. GPU
+/// initialization stays lazy (first presented frame), never in `JNI_OnLoad`.
+/// Panics are caught and still return a valid JNI version.
 #[no_mangle]
 pub extern "system" fn JNI_OnLoad(
     _vm: *mut std::ffi::c_void,

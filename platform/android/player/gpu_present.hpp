@@ -1,6 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <vector>
+// Pure C protocol header (platform/ffi): included by relative path so this
+// header keeps working without the ffi include directory in the search path
+// (SurfaceBindingTest compiles surface_binding.hpp with no include paths).
+#include "../../ffi/emberfall_render_backend.h"
 
 struct ANativeWindow;
 
@@ -24,6 +30,13 @@ extern "C" int ef_android_wgpu_present_story(void* window,unsigned width,unsigne
 // Copies the last presented story clean texture back as RGB8 (thumbnail RTT).
 extern "C" int ef_android_gpu_readback_clean(unsigned char* out_rgb,unsigned long long len,
     unsigned* out_width,unsigned* out_height);
+// Phase 4 GPU layer ops: composes the scene from ef_render_layer_op commands
+// (tint/picture passes) into the scene texture, then reuses the Phase 3
+// clean = scene ⊕ plane / display = clean ⊕ floating pipeline.
+extern "C" int ef_android_wgpu_present_story_ops(void* window,unsigned width,unsigned height,
+    const ef_render_layer_op* ops,unsigned op_count,
+    const unsigned char* plane_rgba,unsigned has_plane,
+    const unsigned char* floating_rgba,unsigned long long plane_revision);
 
 template<class SurfaceT>
 inline bool try_gpu_present(ANativeWindow* window,const SurfaceT& frame) noexcept {
@@ -31,12 +44,37 @@ inline bool try_gpu_present(ANativeWindow* window,const SurfaceT& frame) noexcep
     return ef_android_wgpu_present(window,frame.rgb.data(),frame.width,frame.height)!=0;
 }
 
+template<class GpuOp>
+inline void fill_render_layer_op(ef_render_layer_op& out,const GpuOp& op) noexcept {
+    out=ef_render_layer_op{};
+    out.kind=static_cast<std::int32_t>(op.kind);
+    if (op.kind==EF_RENDER_OP_PICTURE) {
+        if (op.texture) {
+            out.texture_rgba=op.texture->pixels.rgba.data();
+            out.texture_width=op.texture->pixels.width;
+            out.texture_height=op.texture->pixels.height;
+            out.has_mask=op.texture->has_mask?1:0;
+        }
+        out.texture_token=op.texture_token;
+        out.content={op.content.x,op.content.y,op.content.width,op.content.height};
+        out.source={op.source.x,op.source.y,op.source.width,op.source.height};
+        out.destination={op.destination.x,op.destination.y,op.destination.width,op.destination.height};
+        out.opacity=op.opacity;
+        out.add[0]=op.add[0]; out.add[1]=op.add[1]; out.add[2]=op.add[2];
+        out.use_alpha=op.use_alpha?1:0;
+        out.color_key=op.color_key?1:0;
+        out.additive=op.additive?1:0;
+    } else if (op.kind==EF_RENDER_OP_TINT) {
+        out.color[0]=op.color[0]; out.color[1]=op.color[1]; out.color[2]=op.color[2];
+        out.alpha=op.alpha;
+    }
+}
+
 template<class GpuFrame>
 inline bool try_gpu_present_story(ANativeWindow* window,const GpuFrame& frame) noexcept {
     if (!window || !frame.eligible || !frame.scene || frame.scene->width==0 || frame.scene->height==0)
         return false;
     const std::size_t pixels=static_cast<std::size_t>(frame.scene->width)*frame.scene->height;
-    if (frame.scene->rgb.size()<pixels*3) return false;
     const unsigned char* plane=nullptr;
     const unsigned char* floating=nullptr;
     if (frame.has_plane) {
@@ -47,6 +85,25 @@ inline bool try_gpu_present_story(ANativeWindow* window,const GpuFrame& frame) n
         if (!frame.plane || frame.plane->floating_rgba.size()<pixels*4) return false;
         floating=frame.plane->floating_rgba.data();
     }
+    if (frame.scene_gpu) {
+        if (!frame.scene_ops && frame.scene_op_count) return false;
+        try {
+            std::vector<ef_render_layer_op> ops;
+            ops.reserve(frame.scene_op_count);
+            for (std::uint32_t i=0;i<frame.scene_op_count;++i) {
+                ef_render_layer_op converted{};
+                fill_render_layer_op(converted,frame.scene_ops[i]);
+                ops.push_back(converted);
+            }
+            return ef_android_wgpu_present_story_ops(window,frame.scene->width,frame.scene->height,
+                ops.empty()?nullptr:ops.data(),static_cast<unsigned>(ops.size()),plane,
+                frame.has_plane?1U:0U,floating,
+                static_cast<unsigned long long>(frame.plane_revision))!=0;
+        } catch (...) {
+            return false;
+        }
+    }
+    if (frame.scene->rgb.size()<pixels*3) return false;
     return ef_android_wgpu_present_story(window,frame.scene->width,frame.scene->height,
         frame.scene->rgb.data(),plane,frame.has_plane?1U:0U,floating,
         static_cast<unsigned long long>(frame.plane_revision))!=0;
