@@ -1394,13 +1394,187 @@ std::vector<GpuLayerOp> gpu_scene_ops(Layers& layers) {
     if (view.scene_op_count) ops.assign(view.scene_ops,view.scene_ops+view.scene_op_count);
     return ops;
 }
+std::array<int,4> replay_texel(const Texture& t,int x,int y) {
+    x-=t.content.x;y-=t.content.y;
+    if (x<0 || y<0 || x>=t.content.width || y>=t.content.height) return {};
+    const auto i=(static_cast<std::size_t>(y)*t.pixels.width+static_cast<unsigned>(x))*4;
+    return {t.pixels.rgba[i],t.pixels.rgba[i+1],t.pixels.rgba[i+2],t.pixels.rgba[i+3]};
+}
+void replay_blur_screen(Surface& out,const GpuLayerOp& op) {
+    const auto& t=*op.texture;
+    const Rect dst=op.destination;
+    const int kx=op.kernel_x,ky=op.kernel_y;
+    const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
+    if (kx==1 && ky==1) {
+        effects::paint(out,t,{0,0,dst.width,dst.height},{dst.x,dst.y,dst.width,dst.height},100,{},false);
+        return;
+    }
+    const auto src_x=-static_cast<std::int64_t>(dst.x),src_y=-static_cast<std::int64_t>(dst.y);
+    if (src_x<0 || src_y<0 || src_x+w>dst.width || src_y+h>dst.height ||
+        src_x+w>t.canvas_width || src_y+h>t.canvas_height) return;
+    if (kx>w || ky>h) return;
+    std::vector<std::array<int,3>> cols(static_cast<std::size_t>(w));
+    const auto update=[&](int y,int direction) {
+        for (int x=0;x<w;++x) {
+            const auto pixel=replay_texel(t,static_cast<int>(src_x)+x,static_cast<int>(src_y)+y);
+            for (std::size_t c=0;c<3;++c) cols[static_cast<std::size_t>(x)][c]+=pixel[c]*direction;
+        }
+    };
+    for (int y=0;y<ky;++y) update(y,1);
+    const int end_x=w-(kx-1),end_y=h-(ky-1),div=std::min(32767,65536/(kx*ky));
+    int previous_y=0;
+    for (int y=0;y<h;++y) {
+        const int source_y=y*end_y/h;
+        if (source_y!=previous_y) {
+            update(previous_y,-1);update(previous_y+ky,1);previous_y=source_y;
+        }
+        std::array<int,3> sums{};
+        for (int x=0;x<kx;++x) for (std::size_t c=0;c<3;++c) sums[c]+=cols[static_cast<std::size_t>(x)][c];
+        int previous_x=0;
+        for (int x=0;x<w;++x) {
+            const int source_x=x*end_x/w;
+            if (source_x!=previous_x) {
+                for (std::size_t c=0;c<3;++c)
+                    sums[c]+=cols[static_cast<std::size_t>(previous_x+kx)][c]-cols[static_cast<std::size_t>(previous_x)][c];
+                previous_x=source_x;
+            }
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) out.rgb[di+c]=static_cast<Byte>((((sums[c]>>1)*div)>>16)<<1);
+        }
+    }
+}
+void replay_blur_character(Surface& out,const GpuLayerOp& op) {
+    const auto& t=*op.texture;
+    const Rect dst=op.destination;
+    const int kx=op.kernel_x,ky=op.kernel_y;
+    const bool background=(op.flags&1)!=0;
+    const bool repeat_flag=(op.flags&2)!=0;
+    if (kx==1 && ky==1) {
+        if (background) {
+            effects::paint(out,t,{0,0,dst.width,dst.height},{dst.x,dst.y,dst.width,dst.height},100,{},false);
+            return;
+        }
+        if (t.has_mask) {
+            effects::paint(out,t,{0,0,dst.width,dst.height},{dst.x,dst.y,dst.width,dst.height},100,{},true);
+            return;
+        }
+        if (dst.x>=static_cast<int>(out.width) || dst.y>=static_cast<int>(out.height)) return;
+        const auto key=replay_texel(t,0,0);
+        const auto right=std::min<std::int64_t>(out.width,
+            static_cast<std::int64_t>(dst.x)+dst.width);
+        const auto bottom=std::min<std::int64_t>(out.height,
+            static_cast<std::int64_t>(dst.y)+dst.height);
+        for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
+            const auto source_x=static_cast<std::int64_t>(x)-dst.x,source_y=static_cast<std::int64_t>(y)-dst.y;
+            if (source_x<0 || source_y<0 || source_x>=t.canvas_width || source_y>=t.canvas_height) continue;
+            const auto color=replay_texel(t,static_cast<int>(source_x),static_cast<int>(source_y));
+            if (color[0]==key[0] && color[1]==key[1] && color[2]==key[2]) continue;
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) out.rgb[di+c]=static_cast<Byte>(color[c]);
+        }
+        return;
+    }
+    if (!background && !t.has_mask) return;
+    const int clip_left=std::max(0,t.content.x),clip_top=std::max(0,t.content.y);
+    const int clip_right=static_cast<int>(std::min<std::int64_t>({t.canvas_width,dst.width,
+        static_cast<std::int64_t>(t.content.x)+t.content.width}));
+    const int clip_bottom=static_cast<int>(std::min<std::int64_t>({t.canvas_height,dst.height,
+        static_cast<std::int64_t>(t.content.y)+t.content.height}));
+    if (clip_left>=clip_right || clip_top>=clip_bottom) return;
+    const int xl=kx/2,xr=kx-xl,yt=ky/2,yb=ky-yt;
+    const int left=static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(dst.x)+clip_left-xl,0,static_cast<std::int64_t>(out.width)));
+    const int right=static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(dst.x)+clip_right+xr,0,static_cast<std::int64_t>(out.width)));
+    const int top=static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(dst.y)+clip_top-yt,0,static_cast<std::int64_t>(out.height)));
+    const int bottom=static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(dst.y)+clip_bottom+yb,0,static_cast<std::int64_t>(out.height)));
+    if (left>=right || top>=bottom) return;
+    const int padding=kx+1;
+    std::vector<std::array<int,4>> columns(static_cast<std::size_t>(clip_right-clip_left+2*padding));
+    const bool repeat_bottom=!background && repeat_flag && clip_bottom>1;
+    const auto update=[&](int row,int direction,bool repeat) {
+        if (row<clip_top) return;
+        if (row>=clip_bottom) {
+            if (!repeat) return;
+            row=clip_bottom-1;
+        }
+        for (int x=clip_left;x<clip_right;++x) {
+            const auto pixel=replay_texel(t,x,row);
+            auto& col=columns[static_cast<std::size_t>(x-clip_left+padding)];
+            const int alpha=background?1:pixel[3];
+            for (std::size_t c=0;c<3;++c) col[c]+=pixel[c]*alpha*direction;
+            col[3]+=alpha*direction;
+        }
+    };
+    const auto column=[&](int x) -> const std::array<int,4>& {
+        return columns[static_cast<std::size_t>(x-clip_left+padding)];
+    };
+    const int source_top=static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(top)-dst.y,INT_MIN,INT_MAX));
+    for (int row=source_top-yt;row<source_top+yb;++row) update(row,1,false);
+    const int div=std::min(32767,65536/(kx*ky));
+    for (int y=top;y<bottom;++y) {
+        const int sy=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(y)-dst.y,INT_MIN,INT_MAX));
+        const int initial_x=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(left)-dst.x,INT_MIN,INT_MAX));
+        std::array<int,4> sum{};
+        for (int x=initial_x-xl;x<initial_x+xr;++x) {
+            const auto& col=column(x);
+            for (std::size_t c=0;c<4;++c) sum[c]+=col[c];
+        }
+        for (int x=left;x<right;++x) {
+            if (sum[3]>0) {
+                const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+                const int reciprocal=background ? std::min(32767,32768/sum[3]) : 0;
+                for (std::size_t c=0;c<3;++c) {
+                    int pixel;
+                    if (background) pixel=((sum[c]>>1)*reciprocal)>>14;
+                    else {
+                        const int scaled=(sum[c]>>16)*div+(((((sum[c]&65535)>>1)*div)>>16)<<1);
+                        const int alpha=(((((sum[3]>>1)*div)>>16)<<1)+1);
+                        pixel=std::clamp((scaled+out.rgb[di+c]*(255-alpha))>>8,0,255);
+                    }
+                    out.rgb[di+c]=static_cast<Byte>(pixel);
+                }
+            }
+            const int sx=static_cast<int>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(x)-dst.x,INT_MIN,INT_MAX));
+            const auto& leaving=column(sx-xl);
+            const auto& entering=column(sx+xr);
+            for (std::size_t c=0;c<4;++c) sum[c]+=entering[c]-leaving[c];
+        }
+        update(sy-yt,-1,repeat_bottom);
+        update(sy+yb,1,repeat_bottom);
+    }
+}
 Surface replay_gpu_scene(const std::vector<GpuLayerOp>& ops,int width,int height) {
     Surface out{static_cast<unsigned>(width),static_cast<unsigned>(height),
                 std::vector<Byte>(static_cast<std::size_t>(width)*height*3U,0)};
     for (const auto& op:ops) {
-        require(op.kind==GpuLayerOp::Picture && op.texture);
-        const std::array<int,3> add{static_cast<int>(op.add[0]),static_cast<int>(op.add[1]),static_cast<int>(op.add[2])};
-        effects::paint(out,*op.texture,op.source,op.destination,op.opacity,add,op.use_alpha);
+        if (op.kind==GpuLayerOp::Tint) {
+            const int alpha=std::clamp(op.alpha,0,255);
+            if (alpha<=0) continue;
+            const std::array<int,3> color{
+                std::clamp(op.color[0],0,255),std::clamp(op.color[1],0,255),std::clamp(op.color[2],0,255)};
+            for (std::size_t i=0;i<out.rgb.size();++i) {
+                const auto c=static_cast<unsigned>(color[i%3]);
+                out.rgb[i]=static_cast<Byte>((static_cast<unsigned>(out.rgb[i])*(255U-static_cast<unsigned>(alpha))+
+                    c*static_cast<unsigned>(alpha)+127U)/255U);
+            }
+            continue;
+        }
+        require(op.texture!=nullptr);
+        if (op.kind==GpuLayerOp::Picture) {
+            const std::array<int,3> add{op.add[0],op.add[1],op.add[2]};
+            effects::paint(out,*op.texture,op.source,op.destination,op.opacity,add,op.use_alpha);
+        } else if (op.kind==GpuLayerOp::Blur) {
+            replay_blur_screen(out,op);
+        } else if (op.kind==GpuLayerOp::BlurMask) {
+            replay_blur_character(out,op);
+        } else require(false);
     }
     return out;
 }
@@ -1633,8 +1807,8 @@ void gpu_scene_effect_tests() {
         require(ops.empty());
         require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
     }
-    // effects::known families still fall back to the CPU scene path.
-    for (const int effect : {77,125,126}) {
+    // effects::known families still on the CPU path fall back to the CPU scene.
+    for (const int effect : {13,20,76}) {
         Layers layers(8,6);
         const auto tex=pattern(8,6);
         layers.bind(4,tex,false);
@@ -1642,6 +1816,293 @@ void gpu_scene_effect_tests() {
         layers.set_message_plane(gpu_test_plane(8,6));
         const auto view=layers.prepare_gpu_story();
         require(view.eligible && !view.scene_gpu && !view.scene_ops && view.scene_op_count==0);
+    }
+}
+void gpu_blur_scene_tests() {
+    // 77 (1,1): opaque Picture copy of {0,0,dst.w,dst.h}.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,1,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(ops[0].texture==tex && ops[0].texture_token!=0);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{0,0,8,6}));
+        require(ops[0].opacity==100 && !ops[0].use_alpha && !ops[0].color_key && !ops[0].additive);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 77 small kernel: BLUR op with kernel/flags and zeroed non-blur fields.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Blur);
+        require(ops[0].texture==tex && ops[0].kernel_x==3 && ops[0].kernel_y==2 && ops[0].flags==0);
+        require(same_rect(ops[0].content,tex->content));
+        require(same_rect(ops[0].destination,{0,0,8,6}));
+        require(same_rect(ops[0].source,{0,0,0,0}));
+        require(ops[0].add==std::array<std::int32_t,3>{0,0,0});
+        require(!ops[0].use_alpha && !ops[0].color_key && !ops[0].additive);
+        require(ops[0].color==std::array<std::int32_t,3>{0,0,0} && ops[0].alpha==0);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 77 p7 even rounding and p1*p2>256 adjustment.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,4,4,100,100,0,0,1}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Blur);
+        require(ops[0].kernel_x==3 && ops[0].kernel_y==3 && ops[0].flags==0);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    {
+        Layers layers(24,16);
+        const auto tex=pattern(24,16);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,20,20,100,100}));
+        layers.set_message_plane(gpu_test_plane(24,16));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Blur);
+        require(ops[0].kernel_x==20 && ops[0].kernel_y==12);
+        require(replay_gpu_scene(ops,24,16).rgb==layers.scene_surface().rgb);
+    }
+    // 77 content offset zero fill (texture canvas larger than the crop).
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(4,3);
+        tex->canvas_width=8;tex->canvas_height=6;tex->content={1,1,4,3};
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Blur);
+        require(same_rect(ops[0].content,{1,1,4,3}));
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 77 negative destination offset with a matching texture canvas.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        tex->canvas_width=10;tex->canvas_height=7;
+        layers.bind(4,tex,false);
+        const Rect dst{-2,-1,12,10};
+        layers.rectangle(4,dst,dst);
+        require(layers.effect(4,77,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Blur);
+        require(same_rect(ops[0].destination,dst));
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 77 kx>W / ky>H are no-ops; other layers stay GPU-composed.
+    {
+        Layers layers(8,6);
+        require(layers.effect(0,54,{0,17,42,65}));
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,9,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Tint);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 77 destination coverage failure and texture canvas check are no-ops.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{-1,0,8,6},{-1,0,8,6});
+        require(layers.effect(4,77,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
+    }
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        tex->canvas_width=7;
+        layers.bind(4,tex,false);
+        require(layers.effect(4,77,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
+    }
+    // Missing textures emit no ops for the blur family.
+    for (const int effect : {77,125,126}) {
+        Layers layers(8,6);
+        require(layers.effect(4,effect,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
+    }
+    // 126 (1,1): normal_picture opaque copy ignores alpha.
+    {
+        Layers layers(8,6);
+        auto tex=pattern(8,6);
+        tex->pixels.rgba[3]=0;tex->pixels.rgba[7]=128;
+        layers.bind(4,tex,false);
+        require(layers.effect(4,126,{20,1,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].texture==tex && ops[0].kernel_x==1 && ops[0].kernel_y==1 && ops[0].flags==1);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 125 (1,1) has_mask: normal_picture alpha picture.
+    {
+        Layers layers(8,6);
+        auto tex=pattern(8,6);
+        tex->pixels.rgba[3]=0;tex->pixels.rgba[7]=128;
+        layers.bind(4,tex,false);
+        require(layers.effect(4,125,{20,1,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].kernel_x==1 && ops[0].kernel_y==1 && ops[0].flags==0);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 125 (1,1) has_mask=false on a full-canvas crop: colour-keyed copy.
+    {
+        Layers layers(4,4);
+        auto tex=pattern(4,4);
+        tex->has_mask=false;
+        const std::array<Byte,3> key{tex->pixels.rgba[0],tex->pixels.rgba[1],tex->pixels.rgba[2]};
+        for (std::size_t i=0;i<tex->pixels.rgba.size();i+=4) {
+            if ((i/4)%5==0) {
+                tex->pixels.rgba[i]=key[0];
+                tex->pixels.rgba[i+1]=key[1];
+                tex->pixels.rgba[i+2]=key[2];
+            }
+        }
+        layers.bind(4,tex,false);
+        require(layers.effect(4,125,{20,1,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(4,4));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].kernel_x==1 && ops[0].kernel_y==1 && ops[0].flags==0);
+        require(replay_gpu_scene(ops,4,4).rgb==layers.scene_surface().rgb);
+        require(layers.scene_surface().rgb[0]==0);
+    }
+    // 125 (1,1) has_mask=false with a cropped canvas falls back (the
+    // colour-keyed normal_picture needs the texture canvas dimensions).
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(3,2);
+        tex->has_mask=false;
+        tex->canvas_width=5;tex->canvas_height=4;tex->content={1,1,3,2};
+        layers.bind(4,tex,false);
+        require(layers.effect(4,125,{20,1,1,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto view=layers.prepare_gpu_story();
+        require(view.eligible && !view.scene_gpu && !view.scene_ops && view.scene_op_count==0);
+    }
+    // 125 has_mask=false blur path is a no-op; lower tint base stays.
+    {
+        Layers layers(8,6);
+        require(layers.effect(0,54,{0,11,22,33}));
+        auto tex=pattern(4,4);
+        tex->has_mask=false;
+        layers.bind(4,tex,false);
+        require(layers.effect(4,125,{20,3,3,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Tint);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 126 ignores has_mask and alpha even for the blur path.
+    {
+        Layers layers(7,6);
+        auto tex=pattern(6,5);
+        tex->has_mask=false;
+        tex->pixels.rgba[3]=0;tex->pixels.rgba[7]=64;
+        layers.bind(4,tex,false);
+        require(layers.effect(4,126,{20,3,2,100,100}));
+        layers.set_message_plane(gpu_test_plane(7,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].kernel_x==3 && ops[0].kernel_y==2 && ops[0].flags==1);
+        require(replay_gpu_scene(ops,7,6).rgb==layers.scene_surface().rgb);
+    }
+    // 126 cropped content + partial destination over a tint base.
+    {
+        auto cropped=pattern(3,2);
+        cropped->canvas_width=5;cropped->canvas_height=4;cropped->content={1,1,3,2};
+        const Rect dst{-1,0,4,4};
+        Layers layers(7,6);
+        require(layers.effect(0,54,{0,17,42,65}));
+        layers.bind(1,cropped,false);
+        layers.rectangle(1,dst,dst);
+        require(layers.effect(1,126,{1,3,3,100,100}));
+        layers.set_message_plane(gpu_test_plane(7,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==2 && ops[0].kind==GpuLayerOp::Tint && ops[1].kind==GpuLayerOp::BlurMask);
+        require(ops[1].kernel_x==3 && ops[1].kernel_y==3 && ops[1].flags==1);
+        require(same_rect(ops[1].content,cropped->content));
+        require(same_rect(ops[1].destination,dst));
+        require(replay_gpu_scene(ops,7,6).rgb==layers.scene_surface().rgb);
+    }
+    // 125 p8 sets repeat_bottom; 126 ignores p8.
+    {
+        Layers layers(5,5);
+        const auto tex=pattern(4,4);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{0,0,5,5},{0,0,5,5});
+        require(layers.effect(4,125,{10,3,3,100,100,0,0,0,1}));
+        layers.set_message_plane(gpu_test_plane(5,5));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].kernel_x==3 && ops[0].kernel_y==3 && ops[0].flags==2);
+        require(replay_gpu_scene(ops,5,5).rgb==layers.scene_surface().rgb);
+    }
+    {
+        Layers layers(5,5);
+        const auto tex=pattern(4,4);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{0,0,5,5},{0,0,5,5});
+        require(layers.effect(4,126,{10,3,3,100,100,0,0,0,1}));
+        layers.set_message_plane(gpu_test_plane(5,5));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require(ops[0].kernel_x==3 && ops[0].kernel_y==3 && ops[0].flags==1);
+        require(replay_gpu_scene(ops,5,5).rgb==layers.scene_surface().rgb);
+    }
+    // 125/126 content outside the texture canvas cannot be expressed without
+    // the canvas dimensions: fall back atomically.
+    {
+        Layers layers(8,6);
+        auto tex=pattern(3,2);
+        tex->canvas_width=5;tex->canvas_height=4;tex->content={4,1,3,2};
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{0,0,6,5},{0,0,6,5});
+        require(layers.effect(4,126,{20,3,3,100,100}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto view=layers.prepare_gpu_story();
+        require(view.eligible && !view.scene_gpu && !view.scene_ops && view.scene_op_count==0);
+    }
+    // 125 repeat_bottom is skipped when clip_bottom <= 1.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(4,1);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{0,0,4,1},{0,0,4,1});
+        require(layers.effect(4,125,{10,3,3,100,100,0,0,0,1}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::BlurMask);
+        require((ops[0].flags&2)==0);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
     }
 }
 }
@@ -1826,7 +2287,7 @@ int main() {
         require(layers.surface().rgb==std::vector<Byte>({0,64,0}));
     }
     screen_effects();character_colors();movement_effects();composition_effects();blur_effects();easing_tests();mask_presence_tests();rain4_tests();rain2_tests();suna_tests();firefly_tests();chara_noise_tests();rain_tests();old_firefly_tests();chara_ghost_tests();zoom_tests();mask_appear_tests();zantetsu_tests();water_tests();kagerou_tests();raster_tests();old_film_tests();old_lamp_tests();mask_wipe_tests();perspective_tests();shard_tests();
-    screen_layer_over_messages(16);screen_layer_over_messages(32);native_background_slots();wipe_tests();gpu_scene_effect_tests();
+    screen_layer_over_messages(16);screen_layer_over_messages(32);native_background_slots();wipe_tests();gpu_scene_effect_tests();gpu_blur_scene_tests();
     {
         // Resuming the script must keep a displayed decorated endpoint
         // available until the next frame is drawn.

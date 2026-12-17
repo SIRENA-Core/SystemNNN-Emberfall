@@ -60,7 +60,20 @@ typedef struct ef_render_rect {
 
 enum ef_render_op_kind {
     EF_RENDER_OP_PICTURE = 1, /* picture() Standard blend pixels */
-    EF_RENDER_OP_TINT = 2     /* full-canvas tint<255,127> */
+    EF_RENDER_OP_TINT = 2,    /* full-canvas tint<255,127> */
+    /*
+     * BLUR (effect 77, blur_screen_picture) and BLUR_MASK (effects 125/126,
+     * blur_character) reuse the picture texture fields plus:
+     *   opacity = kernel_x, color[0] = kernel_y,
+     *   alpha = flags (bit0: background/126, bit1: repeat_bottom/125).
+     * `content`, `destination`, `texture_rgba`, `texture_token`,
+     * `texture_width`, `texture_height` and `has_mask` keep their picture
+     * meaning; `source`, `add`, `use_alpha`, `color_key`, `additive` and
+     * `color[1..2]` are zero. See layer_compose.rs for the exact integer
+     * formulas mirrored from effects.cpp.
+     */
+    EF_RENDER_OP_BLUR = 3,
+    EF_RENDER_OP_BLUR_MASK = 4
 };
 
 typedef struct ef_render_layer_op {
@@ -78,6 +91,8 @@ typedef struct ef_render_layer_op {
     /* tint fields (kind == EF_RENDER_OP_TINT) */
     int32_t color[3];              /* clamped 0..255 */
     int32_t alpha;                 /* 0..255 (scale 255, rounding 127) */
+    /* blur fields: kind 3/4 reuse opacity (kernel_x), color[0] (kernel_y)
+     * and alpha (flags); the remaining padding keeps the 128-byte layout. */
 } ef_render_layer_op;
 
 #if defined(__cplusplus)

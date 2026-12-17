@@ -8,7 +8,11 @@
 //!  - `EF_RENDER_OP_TINT` tints every pixel of the current scene;
 //!  - `EF_RENDER_OP_PICTURE` samples a straight RGBA8 crop texture with the
 //!    CPU's truncating source-coordinate mapping, clips to the canvas and
-//!    blends with `((value * a) >> 8) + ((dst * (256 - a)) >> 8)`.
+//!    blends with `((value * a) >> 8) + ((dst * (256 - a)) >> 8)`;
+//!  - `EF_RENDER_OP_BLUR` (effect 77) replaces the whole canvas with the
+//!    box-blurred canvas image and `EF_RENDER_OP_BLUR_MASK` (effects 125/126)
+//!    blends/replaces a clipped blur or the `(1, 1)` `normal_picture()` view.
+//!    Both mirror `effects.cpp`'s rolling integer sums byte for byte.
 //!
 //! Ping-pong `Rgba8Unorm` scene textures start cleared to opaque black, one
 //! full-screen pass per op, and the result feeds the Phase 3 clean/display
@@ -21,6 +25,8 @@ use crate::MAX_FRAME_DIMENSION;
 pub const EF_RENDER_BACKEND_ABI: u32 = 1;
 pub const EF_RENDER_OP_PICTURE: i32 = 1;
 pub const EF_RENDER_OP_TINT: i32 = 2;
+pub const EF_RENDER_OP_BLUR: i32 = 3;
+pub const EF_RENDER_OP_BLUR_MASK: i32 = 4;
 
 /// Mirrors `ef_render_rect` in `platform/ffi/emberfall_render_backend.h`.
 #[repr(C)]
@@ -275,6 +281,451 @@ pub fn cpu_apply_picture(canvas_rgb: &mut [u8], canvas_w: u32, canvas_h: u32, pi
     }
 }
 
+/// Parameters for one `EF_RENDER_OP_BLUR` op (effect 77 `blur_screen_picture`).
+pub struct BlurRef<'a> {
+    pub texture_rgba: &'a [u8],
+    pub texture_width: u32,
+    pub texture_height: u32,
+    pub content: [i32; 4],
+    pub destination: [i32; 4],
+    pub kernel_x: i32,
+    pub kernel_y: i32,
+}
+
+/// Parameters for one `EF_RENDER_OP_BLUR_MASK` op (effects 125/126).
+pub struct BlurMaskRef<'a> {
+    pub texture_rgba: &'a [u8],
+    pub texture_width: u32,
+    pub texture_height: u32,
+    pub has_mask: bool,
+    pub content: [i32; 4],
+    pub destination: [i32; 4],
+    pub kernel_x: i32,
+    pub kernel_y: i32,
+    pub background: bool,
+    pub repeat_bottom: bool,
+}
+
+#[inline]
+fn texel_canvas(tex: &[u8], tex_w: i64, tex_h: i64, cx: i64, cy: i64, x: i64, y: i64) -> [u8; 4] {
+    let tx = x - cx;
+    let ty = y - cy;
+    if tx < 0 || ty < 0 || tx >= tex_w || ty >= tex_h {
+        return [0; 4];
+    }
+    let index = ((ty * tex_w + tx) * 4) as usize;
+    if index + 4 > tex.len() {
+        return [0; 4];
+    }
+    [tex[index], tex[index + 1], tex[index + 2], tex[index + 3]]
+}
+
+#[inline]
+fn clamp_i32_i64(value: i64) -> i32 {
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+fn picture_ref<'a>(pic: &BlurRef<'a>, use_alpha: bool) -> PictureRef<'a> {
+    let [_, _, dw, dh] = pic.destination;
+    PictureRef {
+        texture_rgba: pic.texture_rgba,
+        texture_width: pic.texture_width,
+        texture_height: pic.texture_height,
+        has_mask: true,
+        content: pic.content,
+        source: [0, 0, dw, dh],
+        destination: pic.destination,
+        opacity: 100,
+        add: [0; 3],
+        use_alpha,
+        color_key: false,
+        additive: false,
+    }
+}
+
+/// Mirrors `blur_screen_picture()` (effect 77) in `effects.cpp`.
+pub fn cpu_apply_blur(canvas_rgb: &mut [u8], canvas_w: u32, canvas_h: u32, blur: &BlurRef<'_>) {
+    let pixels = canvas_w as usize * canvas_h as usize;
+    assert!(canvas_rgb.len() >= pixels * 3, "blur canvas too small");
+    let [dx, dy, dw, dh] = blur.destination;
+    let [cx, cy, _, _] = blur.content;
+    let kx = blur.kernel_x;
+    let ky = blur.kernel_y;
+    if kx < 1 || ky < 1 || kx > 256 || ky > 256 || i64::from(kx) * i64::from(ky) > 256 {
+        return;
+    }
+    if kx == 1 && ky == 1 {
+        cpu_apply_picture(canvas_rgb, canvas_w, canvas_h, &picture_ref(blur, false));
+        return;
+    }
+    let w = i64::from(canvas_w);
+    let h = i64::from(canvas_h);
+    let src_x = -i64::from(dx);
+    let src_y = -i64::from(dy);
+    if src_x < 0
+        || src_y < 0
+        || src_x + w > i64::from(dw)
+        || src_y + h > i64::from(dh)
+        || kx > canvas_w as i32
+        || ky > canvas_h as i32
+    {
+        return;
+    }
+    let tex_w = i64::from(blur.texture_width);
+    let tex_h = i64::from(blur.texture_height);
+    let tex = blur.texture_rgba;
+    let width = canvas_w as usize;
+    let height = canvas_h as usize;
+    let mut cols = vec![[0i32; 3]; width];
+    #[allow(clippy::too_many_arguments)]
+    fn update_cols(
+        cols: &mut [[i32; 3]],
+        tex: &[u8],
+        tex_w: i64,
+        tex_h: i64,
+        cx: i64,
+        cy: i64,
+        src_x: i64,
+        src_y: i64,
+        row: i64,
+        direction: i32,
+    ) {
+        for (x, col) in cols.iter_mut().enumerate() {
+            let pixel = texel_canvas(tex, tex_w, tex_h, cx, cy, src_x + x as i64, src_y + row);
+            for c in 0..3 {
+                col[c] += i32::from(pixel[c]) * direction;
+            }
+        }
+    }
+    for y in 0..ky {
+        update_cols(
+            &mut cols,
+            tex,
+            tex_w,
+            tex_h,
+            i64::from(cx),
+            i64::from(cy),
+            src_x,
+            src_y,
+            i64::from(y),
+            1,
+        );
+    }
+    let end_x = w - i64::from(kx - 1);
+    let end_y = h - i64::from(ky - 1);
+    let div = 32767i32.min(65536 / (kx * ky));
+    let mut previous_y = 0i32;
+    for y in 0..height {
+        let source_y = (y as i64 * end_y / h) as i32;
+        if source_y != previous_y {
+            update_cols(
+                &mut cols,
+                tex,
+                tex_w,
+                tex_h,
+                i64::from(cx),
+                i64::from(cy),
+                src_x,
+                src_y,
+                i64::from(previous_y),
+                -1,
+            );
+            update_cols(
+                &mut cols,
+                tex,
+                tex_w,
+                tex_h,
+                i64::from(cx),
+                i64::from(cy),
+                src_x,
+                src_y,
+                i64::from(previous_y + ky),
+                1,
+            );
+            previous_y = source_y;
+        }
+        let mut sums = [0i32; 3];
+        for x in 0..kx as usize {
+            for c in 0..3 {
+                sums[c] += cols[x][c];
+            }
+        }
+        let mut previous_x = 0i32;
+        for x in 0..width {
+            let source_x = (x as i64 * end_x / w) as i32;
+            if source_x != previous_x {
+                let enter = (previous_x + kx) as usize;
+                let leave = previous_x as usize;
+                for c in 0..3 {
+                    sums[c] += cols[enter][c] - cols[leave][c];
+                }
+                previous_x = source_x;
+            }
+            let di = (y * width + x) * 3;
+            for c in 0..3 {
+                let value = ((((sums[c] >> 1) * div) >> 16) << 1) as u8;
+                canvas_rgb[di + c] = value;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blur_update_column(
+    columns: &mut [[i32; 4]],
+    tex: &[u8],
+    tex_w: i64,
+    tex_h: i64,
+    cx: i64,
+    cy: i64,
+    clip_left: i32,
+    clip_top: i32,
+    clip_right: i32,
+    clip_bottom: i32,
+    padding: i32,
+    background: bool,
+    row: i32,
+    direction: i32,
+    repeat: bool,
+) {
+    if row < clip_top {
+        return;
+    }
+    let mut row = row;
+    if row >= clip_bottom {
+        if !repeat {
+            return;
+        }
+        row = clip_bottom - 1;
+    }
+    for x in clip_left..clip_right {
+        let pixel = texel_canvas(
+            tex,
+            tex_w,
+            tex_h,
+            cx,
+            cy,
+            i64::from(x),
+            i64::from(row),
+        );
+        let index = (x - clip_left + padding) as usize;
+        let col = &mut columns[index];
+        let alpha = if background { 1 } else { i32::from(pixel[3]) };
+        for c in 0..3 {
+            col[c] += i32::from(pixel[c]) * alpha * direction;
+        }
+        col[3] += alpha * direction;
+    }
+}
+
+#[inline]
+fn blur_column(columns: &[[i32; 4]], clip_left: i32, padding: i32, x: i32) -> [i32; 4] {
+    let index = (x - clip_left + padding) as usize;
+    columns[index]
+}
+
+/// Mirrors `blur_character()` (effects 125/126) in `effects.cpp`, including
+/// the `(1, 1)` `normal_picture()` branch and `repeat_bottom` row folding.
+pub fn cpu_apply_blur_mask(
+    canvas_rgb: &mut [u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    blur: &BlurMaskRef<'_>,
+) {
+    let pixels = canvas_w as usize * canvas_h as usize;
+    assert!(canvas_rgb.len() >= pixels * 3, "blur mask canvas too small");
+    let [dx, dy, dw, dh] = blur.destination;
+    let [cx, cy, cw, ch] = blur.content;
+    let kx = blur.kernel_x;
+    let ky = blur.kernel_y;
+    if kx < 1 || ky < 1 || kx > 256 || ky > 256 || i64::from(kx) * i64::from(ky) > 256 {
+        return;
+    }
+    let tex_w = i64::from(blur.texture_width);
+    let tex_h = i64::from(blur.texture_height);
+    let tex = blur.texture_rgba;
+    if kx == 1 && ky == 1 {
+        if blur.background || blur.has_mask {
+            let pic = PictureRef {
+                texture_rgba: tex,
+                texture_width: blur.texture_width,
+                texture_height: blur.texture_height,
+                has_mask: blur.has_mask,
+                content: blur.content,
+                source: [0, 0, dw, dh],
+                destination: blur.destination,
+                opacity: 100,
+                add: [0; 3],
+                use_alpha: !blur.background,
+                color_key: false,
+                additive: false,
+            };
+            cpu_apply_picture(canvas_rgb, canvas_w, canvas_h, &pic);
+            return;
+        }
+        // normal_picture() alpha=true, has_mask=false: opaque colour-keyed copy
+        // keyed on canvas texel (0, 0). Emitted ops require the crop to cover
+        // the whole texture canvas, so texture_width/height are its extent.
+        let w = i64::from(canvas_w);
+        let h = i64::from(canvas_h);
+        if i64::from(dx) >= w || i64::from(dy) >= h {
+            return;
+        }
+        let key = texel_canvas(tex, tex_w, tex_h, i64::from(cx), i64::from(cy), 0, 0);
+        let right = w.min(i64::from(dx) + i64::from(dw));
+        let bottom = h.min(i64::from(dy) + i64::from(dh));
+        let mut y = i64::from(dy).max(0);
+        while y < bottom {
+            let sy = y - i64::from(dy);
+            let mut x = i64::from(dx).max(0);
+            while x < right {
+                let sx = x - i64::from(dx);
+                if sx < 0 || sy < 0 || sx >= tex_w || sy >= tex_h {
+                    x += 1;
+                    continue;
+                }
+                let color = texel_canvas(tex, tex_w, tex_h, i64::from(cx), i64::from(cy), sx, sy);
+                if color[0] == key[0] && color[1] == key[1] && color[2] == key[2] {
+                    x += 1;
+                    continue;
+                }
+                let di = ((y as usize) * canvas_w as usize + x as usize) * 3;
+                canvas_rgb[di] = color[0];
+                canvas_rgb[di + 1] = color[1];
+                canvas_rgb[di + 2] = color[2];
+                x += 1;
+            }
+            y += 1;
+        }
+        return;
+    }
+    if !blur.background && !blur.has_mask {
+        return;
+    }
+    let clip_left = 0i32.max(cx);
+    let clip_top = 0i32.max(cy);
+    let clip_right = i64::from(dw).min(i64::from(cx) + i64::from(cw)) as i32;
+    let clip_bottom = i64::from(dh).min(i64::from(cy) + i64::from(ch)) as i32;
+    if clip_left >= clip_right || clip_top >= clip_bottom {
+        return;
+    }
+    let xl = kx / 2;
+    let xr = kx - xl;
+    let yt = ky / 2;
+    let yb = ky - yt;
+    let w = i64::from(canvas_w);
+    let h = i64::from(canvas_h);
+    let left = (i64::from(dx) + i64::from(clip_left) - i64::from(xl))
+        .clamp(0, w) as i32;
+    let right = (i64::from(dx) + i64::from(clip_right) + i64::from(xr))
+        .clamp(0, w) as i32;
+    let top = (i64::from(dy) + i64::from(clip_top) - i64::from(yt))
+        .clamp(0, h) as i32;
+    let bottom = (i64::from(dy) + i64::from(clip_bottom) + i64::from(yb))
+        .clamp(0, h) as i32;
+    if left >= right || top >= bottom {
+        return;
+    }
+    let repeat_bottom = !blur.background && blur.repeat_bottom && clip_bottom > 1;
+    let padding = kx + 1;
+    let column_count = (clip_right - clip_left + 2 * padding) as usize;
+    let mut columns = vec![[0i32; 4]; column_count];
+    let source_top = clamp_i32_i64(i64::from(top) - i64::from(dy));
+    for row in (source_top - yt)..(source_top + yb) {
+        blur_update_column(
+            &mut columns,
+            tex,
+            tex_w,
+            tex_h,
+            i64::from(cx),
+            i64::from(cy),
+            clip_left,
+            clip_top,
+            clip_right,
+            clip_bottom,
+            padding,
+            blur.background,
+            row,
+            1,
+            false,
+        );
+    }
+    let div = 32767i32.min(65536 / (kx * ky));
+    for y in top..bottom {
+        let sy = clamp_i32_i64(i64::from(y) - i64::from(dy));
+        let initial_x = clamp_i32_i64(i64::from(left) - i64::from(dx));
+        let mut sum = [0i32; 4];
+        for x in (initial_x - xl)..(initial_x + xr) {
+            let col = blur_column(&columns, clip_left, padding, x);
+            for c in 0..4 {
+                sum[c] += col[c];
+            }
+        }
+        for x in left..right {
+            if sum[3] > 0 {
+                let di = ((y as usize) * canvas_w as usize + x as usize) * 3;
+                let reciprocal = if blur.background {
+                    32767i32.min(32768 / sum[3])
+                } else {
+                    0
+                };
+                for c in 0..3 {
+                    let pixel = if blur.background {
+                        ((sum[c] >> 1) * reciprocal) >> 14
+                    } else {
+                        let scaled =
+                            (sum[c] >> 16) * div + (((((sum[c] & 65535) >> 1) * div) >> 16) << 1);
+                        let alpha = ((((sum[3] >> 1) * div) >> 16) << 1) + 1;
+                        let base = i32::from(canvas_rgb[di + c]);
+                        ((scaled + base * (255 - alpha)) >> 8).clamp(0, 255)
+                    };
+                    canvas_rgb[di + c] = pixel as u8;
+                }
+            }
+            let sx = clamp_i32_i64(i64::from(x) - i64::from(dx));
+            let leaving = blur_column(&columns, clip_left, padding, sx - xl);
+            let entering = blur_column(&columns, clip_left, padding, sx + xr);
+            for c in 0..4 {
+                sum[c] += entering[c] - leaving[c];
+            }
+        }
+        blur_update_column(
+            &mut columns,
+            tex,
+            tex_w,
+            tex_h,
+            i64::from(cx),
+            i64::from(cy),
+            clip_left,
+            clip_top,
+            clip_right,
+            clip_bottom,
+            padding,
+            blur.background,
+            sy - yt,
+            -1,
+            repeat_bottom,
+        );
+        blur_update_column(
+            &mut columns,
+            tex,
+            tex_w,
+            tex_h,
+            i64::from(cx),
+            i64::from(cy),
+            clip_left,
+            clip_top,
+            clip_right,
+            clip_bottom,
+            padding,
+            blur.background,
+            sy + yb,
+            1,
+            repeat_bottom,
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validation and uniform layout.
 // ---------------------------------------------------------------------------
@@ -320,12 +771,140 @@ struct ValidatedPicture {
     tex_h: u32,
 }
 
+struct ValidatedBlur {
+    content: [i32; 4],
+    destination: [i32; 4],
+    kx: i32,
+    ky: i32,
+    token: u64,
+    tex_w: u32,
+    tex_h: u32,
+}
+
+struct ValidatedBlurMask {
+    content: [i32; 4],
+    destination: [i32; 4],
+    kx: i32,
+    ky: i32,
+    background: bool,
+    repeat_bottom: bool,
+    has_mask: bool,
+    token: u64,
+    tex_w: u32,
+    tex_h: u32,
+}
+
 enum ValidatedOp {
     Tint {
         color: [i32; 3],
         alpha: i32,
     },
     Picture(ValidatedPicture, *const u8),
+    Blur(ValidatedBlur, *const u8),
+    BlurMask(ValidatedBlurMask, *const u8),
+}
+
+fn op_texture_upload(op: &ValidatedOp) -> Option<(u64, u32, u32, *const u8)> {
+    match op {
+        ValidatedOp::Picture(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
+        ValidatedOp::Blur(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
+        ValidatedOp::BlurMask(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
+        ValidatedOp::Tint { .. } => None,
+    }
+}
+
+/// Mirrors `gpu_blur_safe()` in layers.cpp so the emitter never emits a blur
+/// op whose 32-bit WGSL coordinate arithmetic could overflow.
+fn blur_math_safe(
+    dst: &[i32; 4],
+    content: &[i32; 4],
+    canvas_w: i32,
+    canvas_h: i32,
+    kx: i32,
+    ky: i32,
+) -> bool {
+    let fits = |value: i64| value >= i64::from(i32::MIN) && value <= i64::from(i32::MAX);
+    let dx = i64::from(dst[0]);
+    let dy = i64::from(dst[1]);
+    let dw = i64::from(dst[2]);
+    let dh = i64::from(dst[3]);
+    let cx = i64::from(content[0]);
+    let cy = i64::from(content[1]);
+    let cw = i64::from(content[2]);
+    let ch = i64::from(content[3]);
+    let w = i64::from(canvas_w);
+    let h = i64::from(canvas_h);
+    let kx = i64::from(kx);
+    let ky = i64::from(ky);
+    if !fits(dx + dw) || !fits(dy + dh) || !fits(cx + cw) || !fits(cy + ch) {
+        return false;
+    }
+    if !fits(-cx) || !fits(-cy) || !fits(-dx) || !fits(-dy) {
+        return false;
+    }
+    if !fits(w - dx) || !fits(h - dy) {
+        return false;
+    }
+    if !fits(dx + cx - kx) || !fits(dx + cx + kx) {
+        return false;
+    }
+    if !fits(dy + cy - ky) || !fits(dy + cy + ky) {
+        return false;
+    }
+    if !fits(dx + dw - kx) || !fits(dx + dw + kx) {
+        return false;
+    }
+    if !fits(dy + dh - ky) || !fits(dy + dh + ky) {
+        return false;
+    }
+    if !fits(cx + cw + kx) || !fits(cy + ch + ky) {
+        return false;
+    }
+    if !fits(dx + cx + cw + kx) || !fits(dx + cx + cw - kx) {
+        return false;
+    }
+    if !fits(dy + cy + ch + ky) || !fits(dy + cy + ch - ky) {
+        return false;
+    }
+    if !fits(-dx - kx) || !fits(w - dx + kx) {
+        return false;
+    }
+    if !fits(-dy - ky) || !fits(h - dy + ky) {
+        return false;
+    }
+    if !fits(-dx - cx) || !fits(w - dx - cx) {
+        return false;
+    }
+    if !fits(-dy - cy) || !fits(h - dy - cy) {
+        return false;
+    }
+    true
+}
+
+fn validate_blur_texture(
+    op: &EfRenderLayerOp,
+    index: usize,
+    content: &[i32; 4],
+) -> Result<(u32, u32), String> {
+    if op.texture_rgba.is_null() {
+        return Err(format!("op {index}: null texture pointer"));
+    }
+    let tex_w = op.texture_width;
+    let tex_h = op.texture_height;
+    if tex_w == 0 || tex_h == 0 || tex_w > MAX_FRAME_DIMENSION || tex_h > MAX_FRAME_DIMENSION {
+        return Err(format!("op {index}: invalid texture size {tex_w}x{tex_h}"));
+    }
+    if i64::from(tex_w) != i64::from(content[2]) || i64::from(tex_h) != i64::from(content[3]) {
+        return Err(format!("op {index}: texture/content extent mismatch"));
+    }
+    if op.texture_token == 0 {
+        return Err(format!("op {index}: zero texture token"));
+    }
+    (tex_w as usize)
+        .checked_mul(tex_h as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| format!("op {index}: texture byte size overflow"))?;
+    Ok((tex_w, tex_h))
 }
 
 fn rect_math_safe(
@@ -479,6 +1058,142 @@ fn validate_ops(
                         use_alpha: op.use_alpha != 0,
                         color_key,
                         additive: op.additive != 0,
+                        token: op.texture_token,
+                        tex_w,
+                        tex_h,
+                    },
+                    op.texture_rgba,
+                ));
+            }
+            EF_RENDER_OP_BLUR => {
+                let dst = [
+                    op.destination.x,
+                    op.destination.y,
+                    op.destination.width,
+                    op.destination.height,
+                ];
+                let content = [
+                    op.content.x,
+                    op.content.y,
+                    op.content.width,
+                    op.content.height,
+                ];
+                let kx = op.opacity;
+                let ky = op.color[0];
+                if !(1..=256).contains(&kx)
+                    || !(1..=256).contains(&ky)
+                    || i64::from(kx) * i64::from(ky) > 256
+                {
+                    return Err(format!("op {index}: invalid blur kernel {kx}x{ky}"));
+                }
+                let (tex_w, tex_h) = validate_blur_texture(op, index, &content)?;
+                if op.alpha != 0 {
+                    return Err(format!("op {index}: blur flags must be zero"));
+                }
+                // blur_screen_picture() only draws when the destination covers
+                // the canvas starting at a non-negative source origin.
+                if dst[0] > 0
+                    || dst[1] > 0
+                    || -i64::from(dst[0]) + i64::from(canvas_w) > i64::from(dst[2])
+                    || -i64::from(dst[1]) + i64::from(canvas_h) > i64::from(dst[3])
+                {
+                    return Err(format!("op {index}: blur destination does not cover canvas"));
+                }
+                if !blur_math_safe(&dst, &content, canvas_w as i32, canvas_h as i32, kx, ky) {
+                    return Err(format!("op {index}: blur rectangle arithmetic out of range"));
+                }
+                out.push(ValidatedOp::Blur(
+                    ValidatedBlur {
+                        content,
+                        destination: dst,
+                        kx,
+                        ky,
+                        token: op.texture_token,
+                        tex_w,
+                        tex_h,
+                    },
+                    op.texture_rgba,
+                ));
+            }
+            EF_RENDER_OP_BLUR_MASK => {
+                let dst = [
+                    op.destination.x,
+                    op.destination.y,
+                    op.destination.width,
+                    op.destination.height,
+                ];
+                let content = [
+                    op.content.x,
+                    op.content.y,
+                    op.content.width,
+                    op.content.height,
+                ];
+                let kx = op.opacity;
+                let ky = op.color[0];
+                if !(1..=256).contains(&kx)
+                    || !(1..=256).contains(&ky)
+                    || i64::from(kx) * i64::from(ky) > 256
+                {
+                    return Err(format!("op {index}: invalid blur kernel {kx}x{ky}"));
+                }
+                let (tex_w, tex_h) = validate_blur_texture(op, index, &content)?;
+                let flags = op.alpha;
+                if flags < 0 || (flags & !3) != 0 {
+                    return Err(format!("op {index}: invalid blur flags {flags}"));
+                }
+                let background = (flags & 1) != 0;
+                let repeat_bottom = (flags & 2) != 0;
+                if repeat_bottom && background {
+                    return Err(format!(
+                        "op {index}: background blur cannot set repeat_bottom"
+                    ));
+                }
+                if !blur_math_safe(&dst, &content, canvas_w as i32, canvas_h as i32, kx, ky) {
+                    return Err(format!("op {index}: blur mask rectangle arithmetic out of range"));
+                }
+                let has_mask = op.has_mask != 0;
+                let area = i64::from(kx) * i64::from(ky);
+                if area > 1 {
+                    if content[0] < 0 || content[1] < 0 {
+                        return Err(format!(
+                            "op {index}: blur mask requires a non-negative content origin"
+                        ));
+                    }
+                    if !background && !has_mask {
+                        return Err(format!(
+                            "op {index}: unmasked blur mask requires has_mask"
+                        ));
+                    }
+                    if repeat_bottom {
+                        let clip_bottom =
+                            i64::from(dst[3]).min(i64::from(content[1]) + i64::from(content[3]));
+                        if clip_bottom <= 1 {
+                            return Err(format!(
+                                "op {index}: repeat_bottom requires clip_bottom > 1"
+                            ));
+                        }
+                    }
+                } else {
+                    if repeat_bottom {
+                        return Err(format!(
+                            "op {index}: repeat_bottom requires a blur kernel"
+                        ));
+                    }
+                    if !background && !has_mask && (content[0] != 0 || content[1] != 0) {
+                        return Err(format!(
+                            "op {index}: unmasked (1,1) blur requires a full-canvas crop origin"
+                        ));
+                    }
+                }
+                out.push(ValidatedOp::BlurMask(
+                    ValidatedBlurMask {
+                        content,
+                        destination: dst,
+                        kx,
+                        ky,
+                        background,
+                        repeat_bottom,
+                        has_mask,
                         token: op.texture_token,
                         tex_w,
                         tex_h,
@@ -655,6 +1370,260 @@ fn fs_picture(input: VertexOutput) -> @location(0) vec4<f32> {
     );
     return pack_rgb(out_rgb);
 }
+
+@fragment
+fn fs_blur(input: VertexOutput) -> @location(0) vec4<f32> {
+    let coords = vec2<i32>(input.position.xy);
+    let base = textureLoad(src_texture, coords, 0);
+    let base_rgb = vec3<u32>(to_u8(base.r), to_u8(base.g), to_u8(base.b));
+    let canvas_w = params.op_meta.y;
+    let canvas_h = params.op_meta.z;
+    let kx = params.op_meta.w;
+    let ky = params.color_alpha.x;
+    let dst = params.dst_rect;
+    let cut = params.content_rect;
+    let x = coords.x;
+    let y = coords.y;
+    if (kx == 1 && ky == 1) {
+        // blur_screen_picture() (1,1): paint(..., use_alpha=false).
+        if (dst.z <= 0 || dst.w <= 0) {
+            return pack_rgb(base_rgb);
+        }
+        let x0 = max(0, dst.x);
+        let y0 = max(0, dst.y);
+        let x1 = min(canvas_w, dst.x + dst.z);
+        let y1 = min(canvas_h, dst.y + dst.w);
+        if (x < x0 || x >= x1 || y < y0 || y >= y1) {
+            return pack_rgb(base_rgb);
+        }
+        let sx = x - dst.x;
+        let sy = y - dst.y;
+        if (sx < cut.x || sx >= cut.x + cut.z || sy < cut.y || sy >= cut.y + cut.w) {
+            return pack_rgb(base_rgb);
+        }
+        let texel = textureLoad(picture_texture, vec2<i32>(sx - cut.x, sy - cut.y), 0);
+        let tex_rgb = vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+        return pack_rgb(tex_rgb);
+    }
+    if (kx <= 0 || ky <= 0 || kx > canvas_w || ky > canvas_h) {
+        return pack_rgb(base_rgb);
+    }
+    let end_x = canvas_w - (kx - 1);
+    let end_y = canvas_h - (ky - 1);
+    if (end_x <= 0 || end_y <= 0) {
+        return pack_rgb(base_rgb);
+    }
+    let src_x0 = -dst.x;
+    let src_y0 = -dst.y;
+    let source_x = (x * end_x) / canvas_w;
+    let source_y = (y * end_y) / canvas_h;
+    let div = u32(min(32767, 65536 / (kx * ky)));
+    var sum = vec3<u32>(0u);
+    for (var j: i32 = 0; j < ky; j = j + 1) {
+        let cy_canvas = src_y0 + source_y + j;
+        for (var i: i32 = 0; i < kx; i = i + 1) {
+            let cx_canvas = src_x0 + source_x + i;
+            let lx = cx_canvas - cut.x;
+            let ly = cy_canvas - cut.y;
+            if (lx >= 0 && ly >= 0 && lx < cut.z && ly < cut.w) {
+                let texel = textureLoad(picture_texture, vec2<i32>(lx, ly), 0);
+                sum = sum + vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+            }
+        }
+    }
+    let out_rgb = vec3<u32>(
+        (((sum.x >> 1u) * div) >> 16u) << 1u,
+        (((sum.y >> 1u) * div) >> 16u) << 1u,
+        (((sum.z >> 1u) * div) >> 16u) << 1u,
+    );
+    return pack_rgb(out_rgb);
+}
+
+@fragment
+fn fs_blur_mask(input: VertexOutput) -> @location(0) vec4<f32> {
+    let coords = vec2<i32>(input.position.xy);
+    let base = textureLoad(src_texture, coords, 0);
+    let base_rgb = vec3<u32>(to_u8(base.r), to_u8(base.g), to_u8(base.b));
+    let canvas_w = params.op_meta.y;
+    let canvas_h = params.op_meta.z;
+    let kx = params.op_meta.w;
+    let ky = params.color_alpha.x;
+    let flags = params.color_alpha.y;
+    let background = (flags & 1) != 0;
+    let repeat_bottom = (flags & 2) != 0;
+    let dst = params.dst_rect;
+    let cut = params.content_rect;
+    let tex_size = params.tex_size;
+    let has_mask = tex_size.z != 0;
+    let x = coords.x;
+    let y = coords.y;
+    if (kx == 1 && ky == 1) {
+        // normal_picture(out, t, {0,0,dst.w,dst.h}, dst, alpha=!background).
+        if (background || has_mask) {
+            if (dst.z <= 0 || dst.w <= 0) {
+                return pack_rgb(base_rgb);
+            }
+            let x0 = max(0, dst.x);
+            let y0 = max(0, dst.y);
+            let x1 = min(canvas_w, dst.x + dst.z);
+            let y1 = min(canvas_h, dst.y + dst.w);
+            if (x < x0 || x >= x1 || y < y0 || y >= y1) {
+                return pack_rgb(base_rgb);
+            }
+            let sx = x - dst.x;
+            let sy = y - dst.y;
+            if (sx < cut.x || sx >= cut.x + cut.z || sy < cut.y || sy >= cut.y + cut.w) {
+                return pack_rgb(base_rgb);
+            }
+            let texel = textureLoad(picture_texture, vec2<i32>(sx - cut.x, sy - cut.y), 0);
+            let tex_rgb = vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+            if (background) {
+                return pack_rgb(tex_rgb);
+            }
+            let tex_a = to_u8(texel.a);
+            if (tex_a == 0u) {
+                return pack_rgb(base_rgb);
+            }
+            if (tex_a == 255u) {
+                return pack_rgb(tex_rgb);
+            }
+            let inverse = 256u - tex_a;
+            let out_rgb = vec3<u32>(
+                (((tex_rgb.x * tex_a) >> 8u) + ((base_rgb.x * inverse) >> 8u)),
+                (((tex_rgb.y * tex_a) >> 8u) + ((base_rgb.y * inverse) >> 8u)),
+                (((tex_rgb.z * tex_a) >> 8u) + ((base_rgb.z * inverse) >> 8u)),
+            );
+            return pack_rgb(out_rgb);
+        }
+        // normal_picture() colour-keyed copy for unmasked textures whose crop
+        // covers the whole texture canvas (content origin zero is validated).
+        if (dst.x >= canvas_w || dst.y >= canvas_h) {
+            return pack_rgb(base_rgb);
+        }
+        let key_t = textureLoad(picture_texture, vec2<i32>(0, 0), 0);
+        let key_rgb = vec3<u32>(to_u8(key_t.r), to_u8(key_t.g), to_u8(key_t.b));
+        let right = min(canvas_w, dst.x + dst.z);
+        let bottom = min(canvas_h, dst.y + dst.w);
+        let x0 = max(0, dst.x);
+        let y0 = max(0, dst.y);
+        if (x < x0 || x >= right || y < y0 || y >= bottom) {
+            return pack_rgb(base_rgb);
+        }
+        let sx = x - dst.x;
+        let sy = y - dst.y;
+        if (sx < 0 || sy < 0 || sx >= tex_size.x || sy >= tex_size.y) {
+            return pack_rgb(base_rgb);
+        }
+        let texel = textureLoad(picture_texture, vec2<i32>(sx, sy), 0);
+        let color_rgb = vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+        if (color_rgb.x == key_rgb.x && color_rgb.y == key_rgb.y && color_rgb.z == key_rgb.z) {
+            return pack_rgb(base_rgb);
+        }
+        return pack_rgb(color_rgb);
+    }
+    let clip_left = cut.x;
+    let clip_top = cut.y;
+    let clip_right = min(dst.z, cut.x + cut.z);
+    let clip_bottom = min(dst.w, cut.y + cut.w);
+    if (clip_left >= clip_right || clip_top >= clip_bottom) {
+        return pack_rgb(base_rgb);
+    }
+    let xl = kx / 2;
+    let xr = kx - xl;
+    let yt = ky / 2;
+    let yb = ky - yt;
+    let left = clamp(dst.x + clip_left - xl, 0, canvas_w);
+    let right = clamp(dst.x + clip_right + xr, 0, canvas_w);
+    let top = clamp(dst.y + clip_top - yt, 0, canvas_h);
+    let bottom = clamp(dst.y + clip_bottom + yb, 0, canvas_h);
+    if (x < left || x >= right || y < top || y >= bottom) {
+        return pack_rgb(base_rgb);
+    }
+    let sx = x - dst.x;
+    let sy = y - dst.y;
+    let h_start = max(clip_left, sx - xl);
+    let h_end = min(clip_right, sx + xr);
+    if (h_start >= h_end) {
+        return pack_rgb(base_rgb);
+    }
+    let raw_start = sy - yt;
+    let raw_end = sy + yb;
+    let iv_start = max(raw_start, clip_top);
+    let iv_end = min(raw_end, clip_bottom);
+    let bottom_row = clip_bottom - 1;
+    var bottom_in = 0;
+    if (bottom_row >= iv_start && bottom_row < iv_end) {
+        bottom_in = 1;
+    }
+    var bottom_weight = bottom_in;
+    if (repeat_bottom) {
+        var ge_bottom = 0;
+        if (raw_end > max(raw_start, clip_bottom)) {
+            ge_bottom = raw_end - max(raw_start, clip_bottom);
+        }
+        let s0 = top - dst.y;
+        let init_start = s0 - yt;
+        let init_end = s0 + yb;
+        var extra = 0;
+        if (init_end > max(init_start, clip_bottom)) {
+            extra = init_end - max(init_start, clip_bottom);
+        }
+        bottom_weight = bottom_weight + ge_bottom - extra;
+    }
+    bottom_weight = max(bottom_weight, 0);
+    let bw = u32(bottom_weight);
+    let div_i = min(32767, 65536 / (kx * ky));
+    let div = u32(div_i);
+    var sum_rgb = vec3<u32>(0u);
+    var sum_a = 0u;
+    for (var col: i32 = h_start; col < h_end; col = col + 1) {
+        let tx = col - cut.x;
+        for (var row: i32 = iv_start; row < iv_end; row = row + 1) {
+            if (row == bottom_row) {
+                continue;
+            }
+            let ty = row - cut.y;
+            let texel = textureLoad(picture_texture, vec2<i32>(tx, ty), 0);
+            let rgb = vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+            let a = select(to_u8(texel.a), 1u, background);
+            sum_rgb = sum_rgb + rgb * a;
+            sum_a = sum_a + a;
+        }
+        if (bw > 0u) {
+            let ty = bottom_row - cut.y;
+            let texel = textureLoad(picture_texture, vec2<i32>(tx, ty), 0);
+            let rgb = vec3<u32>(to_u8(texel.r), to_u8(texel.g), to_u8(texel.b));
+            let a = select(to_u8(texel.a), 1u, background);
+            sum_rgb = sum_rgb + rgb * a * bw;
+            sum_a = sum_a + a * bw;
+        }
+    }
+    if (sum_a == 0u) {
+        return pack_rgb(base_rgb);
+    }
+    if (background) {
+        let reciprocal = min(32767u, 32768u / sum_a);
+        let out_rgb = vec3<u32>(
+            (((sum_rgb.x >> 1u) * reciprocal) >> 14u),
+            (((sum_rgb.y >> 1u) * reciprocal) >> 14u),
+            (((sum_rgb.z >> 1u) * reciprocal) >> 14u),
+        );
+        return pack_rgb(out_rgb);
+    }
+    let scaled = vec3<u32>(
+        (sum_rgb.x >> 16u) * div + (((((sum_rgb.x & 65535u) >> 1u) * div) >> 16u) << 1u),
+        (sum_rgb.y >> 16u) * div + (((((sum_rgb.y & 65535u) >> 1u) * div) >> 16u) << 1u),
+        (sum_rgb.z >> 16u) * div + (((((sum_rgb.z & 65535u) >> 1u) * div) >> 16u) << 1u),
+    );
+    let alpha = (((((sum_a >> 1u) * div) >> 16u) << 1u) + 1u);
+    let inverse = 255u - alpha;
+    let out_rgb = vec3<u32>(
+        min(255u, (scaled.x + base_rgb.x * inverse) >> 8u),
+        min(255u, (scaled.y + base_rgb.y * inverse) >> 8u),
+        min(255u, (scaled.z + base_rgb.z * inverse) >> 8u),
+    );
+    return pack_rgb(out_rgb);
+}
 "#;
 
 fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -760,6 +1729,8 @@ pub struct LayerComposeState {
     layout: wgpu::BindGroupLayout,
     tint_pipeline: wgpu::RenderPipeline,
     picture_pipeline: wgpu::RenderPipeline,
+    blur_pipeline: wgpu::RenderPipeline,
+    blur_mask_pipeline: wgpu::RenderPipeline,
     #[allow(dead_code)]
     dummy_texture: wgpu::Texture,
     dummy_view: wgpu::TextureView,
@@ -790,6 +1761,20 @@ impl LayerComposeState {
             "fs_picture",
             "emberfall-layer-picture-pipeline",
         );
+        let blur_pipeline = create_layer_pipeline(
+            device,
+            &layout,
+            &shader,
+            "fs_blur",
+            "emberfall-layer-blur-pipeline",
+        );
+        let blur_mask_pipeline = create_layer_pipeline(
+            device,
+            &layout,
+            &shader,
+            "fs_blur_mask",
+            "emberfall-layer-blur-mask-pipeline",
+        );
         let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("emberfall-layer-dummy-texture"),
             size: wgpu::Extent3d {
@@ -810,6 +1795,8 @@ impl LayerComposeState {
             layout,
             tint_pipeline,
             picture_pipeline,
+            blur_pipeline,
+            blur_mask_pipeline,
             dummy_texture,
             dummy_view,
             cache: Vec::new(),
@@ -984,17 +1971,17 @@ impl LayerComposeState {
         let mut texture_uploads = 0u32;
         let mut texture_reused = 0u32;
         for (index, op) in validated.iter().enumerate() {
-            if let ValidatedOp::Picture(spec, ptr) = op {
-                let bytes = (spec.tex_w as usize)
-                    .checked_mul(spec.tex_h as usize)
+            if let Some((token, tex_w, tex_h, ptr)) = op_texture_upload(op) {
+                let bytes = (tex_w as usize)
+                    .checked_mul(tex_h as usize)
                     .and_then(|pixels| pixels.checked_mul(4))
                     .ok_or_else(|| "texture byte size overflow".to_string())?;
                 // SAFETY: the C++ caller guarantees `texture_rgba` points to
                 // texture_width * texture_height * 4 readable bytes for the
                 // duration of the call.
-                let data = unsafe { std::slice::from_raw_parts(*ptr, bytes) };
+                let data = unsafe { std::slice::from_raw_parts(ptr, bytes) };
                 let (slot, uploaded) =
-                    self.ensure_texture(device, queue, spec.token, spec.tex_w, spec.tex_h, data);
+                    self.ensure_texture(device, queue, token, tex_w, tex_h, data);
                 if uploaded {
                     texture_uploads += 1;
                 } else {
@@ -1049,6 +2036,30 @@ impl LayerComposeState {
                     params.add_flags = [spec.add[0], spec.add[1], spec.add[2], flags];
                     params.tex_size = [spec.tex_w as i32, spec.tex_h as i32, 0, 0];
                     &self.picture_pipeline
+                }
+                ValidatedOp::Blur(spec, _) => {
+                    params.op_meta = [EF_RENDER_OP_BLUR, width as i32, height as i32, spec.kx];
+                    params.dst_rect = spec.destination;
+                    params.content_rect = spec.content;
+                    params.color_alpha = [spec.ky, 0, 0, 0];
+                    params.tex_size = [spec.tex_w as i32, spec.tex_h as i32, 0, 0];
+                    &self.blur_pipeline
+                }
+                ValidatedOp::BlurMask(spec, _) => {
+                    let flags = i32::from(spec.background)
+                        | (i32::from(spec.repeat_bottom) << 1);
+                    params.op_meta =
+                        [EF_RENDER_OP_BLUR_MASK, width as i32, height as i32, spec.kx];
+                    params.dst_rect = spec.destination;
+                    params.content_rect = spec.content;
+                    params.color_alpha = [spec.ky, flags, 0, 0];
+                    params.tex_size = [
+                        spec.tex_w as i32,
+                        spec.tex_h as i32,
+                        i32::from(spec.has_mask),
+                        0,
+                    ];
+                    &self.blur_mask_pipeline
                 }
             };
             let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1420,6 +2431,102 @@ mod tests {
                     op.additive = i32::from(*additive);
                     ops.push(op);
                 }
+                OpSpec::Blur {
+                    texture,
+                    texture_width,
+                    texture_height,
+                    content,
+                    destination,
+                    kernel_x,
+                    kernel_y,
+                    token,
+                } => {
+                    let blur = BlurRef {
+                        texture_rgba: texture,
+                        texture_width: *texture_width,
+                        texture_height: *texture_height,
+                        content: *content,
+                        destination: *destination,
+                        kernel_x: *kernel_x,
+                        kernel_y: *kernel_y,
+                    };
+                    cpu_apply_blur(&mut cpu, width, height, &blur);
+                    let mut op = EfRenderLayerOp::default();
+                    op.kind = EF_RENDER_OP_BLUR;
+                    textures.push(Rc::clone(texture));
+                    op.texture_rgba = texture.as_ptr();
+                    op.texture_token = *token;
+                    op.texture_width = *texture_width;
+                    op.texture_height = *texture_height;
+                    op.has_mask = 0;
+                    op.content = EfRenderRect {
+                        x: content[0],
+                        y: content[1],
+                        width: content[2],
+                        height: content[3],
+                    };
+                    op.destination = EfRenderRect {
+                        x: destination[0],
+                        y: destination[1],
+                        width: destination[2],
+                        height: destination[3],
+                    };
+                    op.opacity = *kernel_x;
+                    op.color[0] = *kernel_y;
+                    op.alpha = 0;
+                    ops.push(op);
+                }
+                OpSpec::BlurMask {
+                    texture,
+                    texture_width,
+                    texture_height,
+                    has_mask,
+                    content,
+                    destination,
+                    kernel_x,
+                    kernel_y,
+                    background,
+                    repeat_bottom,
+                    token,
+                } => {
+                    let blur = BlurMaskRef {
+                        texture_rgba: texture,
+                        texture_width: *texture_width,
+                        texture_height: *texture_height,
+                        has_mask: *has_mask,
+                        content: *content,
+                        destination: *destination,
+                        kernel_x: *kernel_x,
+                        kernel_y: *kernel_y,
+                        background: *background,
+                        repeat_bottom: *repeat_bottom,
+                    };
+                    cpu_apply_blur_mask(&mut cpu, width, height, &blur);
+                    let mut op = EfRenderLayerOp::default();
+                    op.kind = EF_RENDER_OP_BLUR_MASK;
+                    textures.push(Rc::clone(texture));
+                    op.texture_rgba = texture.as_ptr();
+                    op.texture_token = *token;
+                    op.texture_width = *texture_width;
+                    op.texture_height = *texture_height;
+                    op.has_mask = i32::from(*has_mask);
+                    op.content = EfRenderRect {
+                        x: content[0],
+                        y: content[1],
+                        width: content[2],
+                        height: content[3],
+                    };
+                    op.destination = EfRenderRect {
+                        x: destination[0],
+                        y: destination[1],
+                        width: destination[2],
+                        height: destination[3],
+                    };
+                    op.opacity = *kernel_x;
+                    op.color[0] = *kernel_y;
+                    op.alpha = i32::from(*background) | (i32::from(*repeat_bottom) << 1);
+                    ops.push(op);
+                }
             }
         }
         let gpu_rgb = gpu_render(gpu, width, height, &ops);
@@ -1461,6 +2568,81 @@ mod tests {
             additive: bool,
             token: u64,
         },
+        Blur {
+            texture: Rc<Vec<u8>>,
+            texture_width: u32,
+            texture_height: u32,
+            content: [i32; 4],
+            destination: [i32; 4],
+            kernel_x: i32,
+            kernel_y: i32,
+            token: u64,
+        },
+        BlurMask {
+            texture: Rc<Vec<u8>>,
+            texture_width: u32,
+            texture_height: u32,
+            has_mask: bool,
+            content: [i32; 4],
+            destination: [i32; 4],
+            kernel_x: i32,
+            kernel_y: i32,
+            background: bool,
+            repeat_bottom: bool,
+            token: u64,
+        },
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_spec(
+        token: u64,
+        texture: Vec<u8>,
+        tex_w: u32,
+        tex_h: u32,
+        content: [i32; 4],
+        destination: [i32; 4],
+        kernel_x: i32,
+        kernel_y: i32,
+    ) -> OpSpec {
+        OpSpec::Blur {
+            texture: Rc::new(texture),
+            texture_width: tex_w,
+            texture_height: tex_h,
+            content,
+            destination,
+            kernel_x,
+            kernel_y,
+            token,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_mask_spec(
+        token: u64,
+        texture: Vec<u8>,
+        tex_w: u32,
+        tex_h: u32,
+        has_mask: bool,
+        content: [i32; 4],
+        destination: [i32; 4],
+        kernel_x: i32,
+        kernel_y: i32,
+        background: bool,
+        repeat_bottom: bool,
+    ) -> OpSpec {
+        OpSpec::BlurMask {
+            texture: Rc::new(texture),
+            texture_width: tex_w,
+            texture_height: tex_h,
+            has_mask,
+            content,
+            destination,
+            kernel_x,
+            kernel_y,
+            background,
+            repeat_bottom,
+            token,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2174,5 +3356,706 @@ mod tests {
         assert_eq!(at(1, 2), [7, 8, 9]);
         assert_eq!(at(2, 2), [10, 11, 12]);
         assert_eq!(at(0, 0), [0, 0, 0]);
+    }
+
+    #[test]
+    fn gpu_blur_77_matches_cpu_across_kernels_clip_and_chains() {
+        let Some(mut gpu) = test_gpu() else {
+            panic!("no headless wgpu adapter available for the Metal layer test");
+        };
+        let (w, h) = (9u32, 7u32);
+        let base = seed_picture(70_000, w, h, 123);
+        let tex = pattern_texture(5, 4, 321);
+        let mut token = 70_100u64;
+        // (1,1) branch: opaque picture copy clipping to content, keeping base
+        // outside the crop.
+        check(
+            &mut gpu,
+            w,
+            h,
+            &[
+                base.clone(),
+                blur_spec(token, tex.clone(), 5, 4, [1, 1, 5, 4], [-1, 0, 11, 9], 1, 1),
+            ],
+            "blur 77 (1,1) opaque picture",
+        );
+        token += 1;
+        // Small kernels, negative destination offset and content zero fill.
+        for (kx, ky) in [(2, 2), (3, 2), (2, 5), (5, 1), (1, 5), (4, 4), (8, 4)] {
+            check(
+                &mut gpu,
+                w,
+                h,
+                &[
+                    base.clone(),
+                    blur_spec(
+                        token,
+                        tex.clone(),
+                        5,
+                        4,
+                        [1, 1, 5, 4],
+                        [-2, -1, 13, 11],
+                        kx,
+                        ky,
+                    ),
+                ],
+                &format!("blur 77 kernel {kx}x{ky}"),
+            );
+            token += 1;
+        }
+        check(
+            &mut gpu,
+            w,
+            h,
+            &[
+                base.clone(),
+                blur_spec(token, tex.clone(), 5, 4, [1, 1, 5, 4], [-3, -2, 14, 12], 3, 3),
+            ],
+            "blur 77 negative destination clip",
+        );
+        token += 1;
+        // 256-sample upper bound along either axis and the 16x16 product.
+        check(
+            &mut gpu,
+            256,
+            2,
+            &[blur_spec(
+                token,
+                pattern_texture(128, 2, 777),
+                128,
+                2,
+                [3, 0, 128, 2],
+                [0, 0, 256, 2],
+                256,
+                1,
+            )],
+            "blur 77 kx=256",
+        );
+        token += 1;
+        check(
+            &mut gpu,
+            3,
+            256,
+            &[blur_spec(
+                token,
+                pattern_texture(3, 128, 778),
+                3,
+                128,
+                [0, 5, 3, 128],
+                [0, 0, 3, 256],
+                1,
+                256,
+            )],
+            "blur 77 ky=256",
+        );
+        token += 1;
+        check(
+            &mut gpu,
+            20,
+            18,
+            &[
+                seed_picture(token, 20, 18, 5),
+                blur_spec(
+                    token + 1,
+                    pattern_texture(16, 16, 779),
+                    16,
+                    16,
+                    [2, 1, 16, 16],
+                    [0, 0, 20, 18],
+                    16,
+                    16,
+                ),
+            ],
+            "blur 77 16x16 product",
+        );
+        token += 2;
+        // kx > canvas width / ky > canvas height are no-ops (base stays).
+        let full = pattern_texture(w, h, 55);
+        let base2 = seed_picture(token, w, h, 99);
+        token += 1;
+        for (kx, ky) in [(10, 1), (1, 8)] {
+            check(
+                &mut gpu,
+                w,
+                h,
+                &[
+                    base2.clone(),
+                    blur_spec(
+                        token,
+                        full.clone(),
+                        w,
+                        h,
+                        [0, 0, w as i32, h as i32],
+                        [0, 0, w as i32, h as i32],
+                        kx,
+                        ky,
+                    ),
+                ],
+                &format!("blur 77 no-op kernel {kx}x{ky}"),
+            );
+            token += 1;
+        }
+        // Multi-op chain: tint/picture base -> blur -> tint/picture.
+        let chain = vec![
+            OpSpec::Tint {
+                color: [30, 60, 90],
+                alpha: 255,
+            },
+            picture_spec(
+                token,
+                pattern_texture(6, 5, 12),
+                6,
+                5,
+                [1, 0, 6, 5],
+                [1, 0, 6, 5],
+                [1, 1, 6, 5],
+                100,
+                [0, 0, 0],
+                true,
+                false,
+                false,
+                true,
+            ),
+            blur_spec(
+                token + 1,
+                pattern_texture(5, 4, 34),
+                5,
+                4,
+                [1, 1, 5, 4],
+                [-1, -1, 11, 9],
+                3,
+                3,
+            ),
+            OpSpec::Tint {
+                color: [120, 40, 200],
+                alpha: 100,
+            },
+            picture_spec(
+                token + 2,
+                pattern_texture(4, 3, 56),
+                4,
+                3,
+                [0, 0, 4, 3],
+                [0, 0, 4, 3],
+                [3, 2, 4, 3],
+                60,
+                [5, -5, 10],
+                true,
+                false,
+                false,
+                true,
+            ),
+        ];
+        check(&mut gpu, w, h, &chain, "blur 77 multi-op chain");
+    }
+
+    #[test]
+    fn gpu_blur_mask_125_126_matches_cpu_for_branches_and_repeat() {
+        let Some(mut gpu) = test_gpu() else {
+            panic!("no headless wgpu adapter available for the Metal layer test");
+        };
+        let (w, h) = (7u32, 6u32);
+        let base = seed_picture(80_000, w, h, 17);
+        let pattern_tex = pattern_texture(5, 4, 222);
+        let mut token = 80_100u64;
+        // 126 background ignores texture alpha and has_mask.
+        for has_mask in [true, false] {
+            check(
+                &mut gpu,
+                w,
+                h,
+                &[
+                    base.clone(),
+                    blur_mask_spec(
+                        token,
+                        pattern_tex.clone(),
+                        5,
+                        4,
+                        has_mask,
+                        [1, 1, 5, 4],
+                        [-1, 0, 8, 6],
+                        3,
+                        2,
+                        true,
+                        false,
+                    ),
+                ],
+                &format!("blur 126 background has_mask={has_mask}"),
+            );
+            token += 1;
+        }
+        // 126 opaque overwrite inside the blurred region, lower base kept
+        // outside it.
+        check(
+            &mut gpu,
+            w,
+            h,
+            &[
+                base.clone(),
+                blur_mask_spec(
+                    token,
+                    pattern_tex.clone(),
+                    5,
+                    4,
+                    true,
+                    [1, 1, 5, 4],
+                    [0, 0, 6, 5],
+                    4,
+                    4,
+                    true,
+                    false,
+                ),
+            ],
+            "blur 126 overwrite and outside region",
+        );
+        token += 1;
+        // 125 blends with the existing base (semi-transparent mask).
+        for kernel in [(2, 2), (3, 2), (4, 3), (1, 5)] {
+            check(
+                &mut gpu,
+                w,
+                h,
+                &[
+                    base.clone(),
+                    blur_mask_spec(
+                        token,
+                        pattern_tex.clone(),
+                        5,
+                        4,
+                        true,
+                        [1, 1, 5, 4],
+                        [-1, 0, 8, 6],
+                        kernel.0,
+                        kernel.1,
+                        false,
+                        false,
+                    ),
+                ],
+                &format!("blur 125 blend kernel {}x{}", kernel.0, kernel.1),
+            );
+            token += 1;
+        }
+        // 125 alpha=0 samples and sum[3]==0 keep the base unchanged.
+        let mut zero_tex = pattern_texture(6, 6, 333);
+        for y in 0..6 {
+            for x in 0..6 {
+                let index = ((y * 6 + x) * 4) as usize;
+                if x < 3 {
+                    zero_tex[index + 3] = 0;
+                } else if (x + y) % 2 == 0 {
+                    zero_tex[index + 3] = 128;
+                }
+            }
+        }
+        check(
+            &mut gpu,
+            7,
+            7,
+            &[
+                seed_picture(token, 7, 7, 9),
+                blur_mask_spec(
+                    token + 1,
+                    zero_tex,
+                    6,
+                    6,
+                    true,
+                    [0, 0, 6, 6],
+                    [-1, -1, 8, 8],
+                    3,
+                    3,
+                    false,
+                    false,
+                ),
+            ],
+            "blur 125 alpha=0 samples",
+        );
+        token += 2;
+        // (1,1) normal_picture branches: 126 opaque copy; 125 masked alpha
+        // picture; 125 unmasked colour-keyed full-canvas copy.
+        check(
+            &mut gpu,
+            w,
+            h,
+            &[
+                base.clone(),
+                blur_mask_spec(
+                    token,
+                    pattern_tex.clone(),
+                    5,
+                    4,
+                    false,
+                    [1, 1, 5, 4],
+                    [-1, 0, 8, 6],
+                    1,
+                    1,
+                    true,
+                    false,
+                ),
+            ],
+            "blur 126 (1,1) normal_picture opaque",
+        );
+        token += 1;
+        check(
+            &mut gpu,
+            w,
+            h,
+            &[
+                base.clone(),
+                blur_mask_spec(
+                    token,
+                    pattern_tex.clone(),
+                    5,
+                    4,
+                    true,
+                    [1, 1, 5, 4],
+                    [-1, 0, 8, 6],
+                    1,
+                    1,
+                    false,
+                    false,
+                ),
+            ],
+            "blur 125 (1,1) normal_picture alpha",
+        );
+        token += 1;
+        let mut key_tex = pattern_texture(4, 4, 444);
+        let key = [key_tex[0], key_tex[1], key_tex[2]];
+        for pixel in 0..16 {
+            if pixel % 5 == 0 {
+                let index = pixel * 4;
+                key_tex[index] = key[0];
+                key_tex[index + 1] = key[1];
+                key_tex[index + 2] = key[2];
+            }
+        }
+        check(
+            &mut gpu,
+            6,
+            5,
+            &[
+                seed_picture(token, 6, 5, 11),
+                blur_mask_spec(
+                    token + 1,
+                    key_tex,
+                    4,
+                    4,
+                    false,
+                    [0, 0, 4, 4],
+                    [-1, -1, 8, 7],
+                    1,
+                    1,
+                    false,
+                    false,
+                ),
+            ],
+            "blur 125 (1,1) normal_picture color key",
+        );
+        token += 2;
+        // repeat_bottom off/on including the top-clamped initial window.
+        for repeat in [false, true] {
+            check(
+                &mut gpu,
+                7,
+                7,
+                &[
+                    seed_picture(token, 7, 7, 3),
+                    blur_mask_spec(
+                        token + 1,
+                        pattern_tex.clone(),
+                        5,
+                        4,
+                        true,
+                        [0, 0, 5, 4],
+                        [0, 0, 7, 7],
+                        3,
+                        3,
+                        false,
+                        repeat,
+                    ),
+                ],
+                &format!("blur 125 repeat_bottom={repeat}"),
+            );
+            token += 2;
+            check(
+                &mut gpu,
+                7,
+                7,
+                &[
+                    seed_picture(token, 7, 7, 4),
+                    blur_mask_spec(
+                        token + 1,
+                        pattern_tex.clone(),
+                        5,
+                        4,
+                        true,
+                        [0, 0, 5, 4],
+                        [0, -4, 7, 10],
+                        2,
+                        2,
+                        false,
+                        repeat,
+                    ),
+                ],
+                &format!("blur 125 repeat_bottom={repeat} top-clamped"),
+            );
+            token += 2;
+        }
+        // Multi-op chain: tint/picture base -> 125 blur -> tint -> 126 blur ->
+        // picture.
+        let chain = vec![
+            OpSpec::Tint {
+                color: [20, 40, 60],
+                alpha: 255,
+            },
+            picture_spec(
+                token,
+                pattern_texture(6, 5, 71),
+                6,
+                5,
+                [1, 0, 6, 5],
+                [1, 0, 6, 5],
+                [1, 1, 6, 5],
+                100,
+                [0, 0, 0],
+                true,
+                false,
+                false,
+                true,
+            ),
+            blur_mask_spec(
+                token + 1,
+                pattern_texture(5, 4, 72),
+                5,
+                4,
+                true,
+                [1, 1, 5, 4],
+                [-1, 0, 8, 6],
+                3,
+                2,
+                false,
+                false,
+            ),
+            OpSpec::Tint {
+                color: [90, 30, 150],
+                alpha: 80,
+            },
+            blur_mask_spec(
+                token + 2,
+                pattern_texture(4, 3, 73),
+                4,
+                3,
+                true,
+                [0, 0, 4, 3],
+                [0, 0, 7, 6],
+                2,
+                2,
+                true,
+                false,
+            ),
+            picture_spec(
+                token + 3,
+                pattern_texture(4, 3, 74),
+                4,
+                3,
+                [0, 0, 4, 3],
+                [0, 0, 4, 3],
+                [2, 1, 4, 3],
+                50,
+                [4, 8, -4],
+                true,
+                false,
+                false,
+                true,
+            ),
+        ];
+        check(&mut gpu, w, h, &chain, "blur 125/126 multi-op chain");
+    }
+
+    #[test]
+    fn gpu_blur_family_randomized_chains_match_cpu() {
+        let Some(mut gpu) = test_gpu() else {
+            panic!("no headless wgpu adapter available for the Metal layer test");
+        };
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let mut token = 90_000u64;
+        for round in 0..40 {
+            let w = 5 + next() % 6;
+            let h = 5 + next() % 5;
+            let mut specs = Vec::new();
+            if next() % 2 == 0 {
+                specs.push(OpSpec::Tint {
+                    color: [
+                        (next() % 256) as i32,
+                        (next() % 256) as i32,
+                        (next() % 256) as i32,
+                    ],
+                    alpha: (next() % 256) as i32,
+                });
+            }
+            specs.push(seed_picture(token, w, h, u64::from(next())));
+            token += 1;
+            let count = 1 + next() % 2;
+            for _ in 0..count {
+                if next() % 5 == 0 {
+                    let kx = 1 + (next() % 6) as i32;
+                    let ky = 1 + (next() % 6) as i32;
+                    let tw = 1 + next() % 5;
+                    let th = 1 + next() % 4;
+                    let cx = (next() % 3) as i32;
+                    let cy = (next() % 3) as i32;
+                    let dx = -((next() % 4) as i32);
+                    let dy = -((next() % 4) as i32);
+                    let dw = w as i32 - dx + (next() % 3) as i32;
+                    let dh = h as i32 - dy + (next() % 3) as i32;
+                    specs.push(blur_spec(
+                        token,
+                        pattern_texture(tw, th, u64::from(next())),
+                        tw,
+                        th,
+                        [cx, cy, tw as i32, th as i32],
+                        [dx, dy, dw, dh],
+                        kx,
+                        ky,
+                    ));
+                    token += 1;
+                } else {
+                    let kx = 1 + (next() % 8) as i32;
+                    let ky = 1 + (next() % 8) as i32;
+                    let tw = 1 + next() % 5;
+                    let th = 1 + next() % 4;
+                    let mut cx = (next() % 3) as i32;
+                    let mut cy = (next() % 3) as i32;
+                    let background = next() % 2 == 0;
+                    let mut has_mask = true;
+                    if kx * ky == 1 && !background && next() % 3 == 0 {
+                        has_mask = false;
+                        cx = 0;
+                        cy = 0;
+                    }
+                    let dx = (next() % 7) as i32 - 3;
+                    let dy = (next() % 7) as i32 - 3;
+                    let dw = 1 + (next() % (w + 5)) as i32;
+                    let dh = 1 + (next() % (h + 5)) as i32;
+                    let mut repeat_bottom = false;
+                    if !background && kx * ky > 1 && next() % 3 == 0 {
+                        let clip_bottom = dh.min(cy + th as i32);
+                        if clip_bottom > 1 {
+                            repeat_bottom = true;
+                        }
+                    }
+                    specs.push(blur_mask_spec(
+                        token,
+                        pattern_texture(tw, th, u64::from(next())),
+                        tw,
+                        th,
+                        has_mask,
+                        [cx, cy, tw as i32, th as i32],
+                        [dx, dy, dw, dh],
+                        kx,
+                        ky,
+                        background,
+                        repeat_bottom,
+                    ));
+                    token += 1;
+                }
+            }
+            check(&mut gpu, w, h, &specs, &format!("random blur family round {round}"));
+        }
+    }
+
+    #[test]
+    fn gpu_blur_family_validation_rejects_invalid_ops() {
+        let tex = solid_texture(4, 4, [10, 20, 30, 255]);
+        let base = |kind: i32| {
+            let mut op = EfRenderLayerOp::default();
+            op.kind = kind;
+            op.texture_rgba = tex.as_ptr();
+            op.texture_token = 1;
+            op.texture_width = 4;
+            op.texture_height = 4;
+            op.has_mask = 1;
+            op.content = EfRenderRect { x: 0, y: 0, width: 4, height: 4 };
+            op.destination = EfRenderRect { x: 0, y: 0, width: 9, height: 7 };
+            op.opacity = 2;
+            op.color[0] = 2;
+            op
+        };
+        let blur = base(EF_RENDER_OP_BLUR);
+        assert!(validate_ops(&[blur], 9, 7).is_ok());
+        let mask = base(EF_RENDER_OP_BLUR_MASK);
+        assert!(validate_ops(&[mask], 9, 7).is_ok());
+        // Kernel range and total sample budget.
+        let mut bad = blur;
+        bad.opacity = 17;
+        bad.color[0] = 17;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.opacity = 257;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.opacity = 20;
+        bad.color[0] = 20;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.opacity = 0;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        // Texture identity/size/content consistency.
+        let mut bad = blur;
+        bad.texture_token = 0;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.texture_width = 3;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.texture_rgba = std::ptr::null();
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.content.width = 3;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        // 77 coverage conditions and flags.
+        let mut bad = blur;
+        bad.destination.x = 1;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.destination.width = 8;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = blur;
+        bad.alpha = 1;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        // BlurMask flags, mask and repeat rules.
+        let mut bad = mask;
+        bad.alpha = 4;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.alpha = 3;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.has_mask = 0;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.alpha = 2;
+        bad.destination.height = 1;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.opacity = 1;
+        bad.color[0] = 1;
+        bad.alpha = 2;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        let mut bad = mask;
+        bad.opacity = 1;
+        bad.color[0] = 1;
+        bad.has_mask = 0;
+        bad.content.x = 1;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
+        // Unknown kinds remain rejected.
+        let mut bad = mask;
+        bad.kind = 5;
+        assert!(validate_ops(&[bad], 9, 7).is_err());
     }
 }

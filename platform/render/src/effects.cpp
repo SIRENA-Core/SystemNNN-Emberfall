@@ -1239,16 +1239,6 @@ void taclip(Surface& out,const Layer& l) {
         }
     }
 }
-std::array<int,2> blur_size(const Layer& l) {
-    const int ps=interpolate(l,value(l,4),value(l,3),value(l,5),value(l,6));
-    int x=std::clamp(value(l,1)*ps/100,1,256),y=std::clamp(value(l,2)*ps/100,1,256);
-    if (value(l,7)) {
-        if (x>1 && x%2==0) --x;
-        if (y>1 && y%2==0) --y;
-    }
-    if (x*y>256) y=256/x;
-    return {x,y};
-}
 void blur_screen_picture(Surface& out,const Layer& l,int kx,int ky) {
     if (!l.texture) return;
     const Rect dst=destination(l);
@@ -3559,6 +3549,16 @@ void rain4(Surface& out,const Layer& layer) {
 }
 }
 
+std::array<int,2> blur_size(const Layer& l) {
+    const int ps=interpolate(l,value(l,4),value(l,3),value(l,5),value(l,6));
+    int x=std::clamp(value(l,1)*ps/100,1,256),y=std::clamp(value(l,2)*ps/100,1,256);
+    if (value(l,7)) {
+        if (x>1 && x%2==0) --x;
+        if (y>1 && y%2==0) --y;
+    }
+    if (x*y>256) y=256/x;
+    return {x,y};
+}
 Rect destination(const Layer& layer) {
     const auto length=known(layer.effect)?duration(layer):layer.effect==0?99999U:layer.effect==8?1U:
         layer.effect==54?9999U:static_cast<unsigned>(std::max(1,layer.parameters.empty()?20:layer.parameters[0]));

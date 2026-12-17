@@ -763,6 +763,36 @@ bool gpu_rect_safe(const Rect& src,const Rect& dst,const Rect& content,int canva
     };
     return axis(max_dx,dst.width,src.width,src.x) && axis(max_dy,dst.height,src.height,src.y);
 }
+// Keep the GPU blur shaders' 32-bit coordinate arithmetic in range. Mirrors
+// the identical check in crates/emberfall-gpu/src/layer_compose.rs; the C++
+// emitter falls back to the software path whenever this returns false.
+bool gpu_blur_safe(const Rect& dst,const Rect& content,int canvas_w,int canvas_h,int kx,int ky) {
+    constexpr auto max_i32=std::numeric_limits<std::int32_t>::max();
+    constexpr auto min_i32=std::numeric_limits<std::int32_t>::min();
+    const auto fits=[](std::int64_t value) { return value>=min_i32 && value<=max_i32; };
+    if (kx<1 || ky<1 || kx>256 || ky>256 || std::int64_t{kx}*ky>256) return false;
+    const auto dx=std::int64_t{dst.x}, dy=std::int64_t{dst.y};
+    const auto dw=std::int64_t{dst.width}, dh=std::int64_t{dst.height};
+    const auto cx=std::int64_t{content.x}, cy=std::int64_t{content.y};
+    const auto cw=std::int64_t{content.width}, ch=std::int64_t{content.height};
+    const auto w=std::int64_t{canvas_w}, h=std::int64_t{canvas_h};
+    const auto kx64=std::int64_t{kx}, ky64=std::int64_t{ky};
+    if (!fits(dx+dw) || !fits(dy+dh) || !fits(cx+cw) || !fits(cy+ch)) return false;
+    if (!fits(-cx) || !fits(-cy) || !fits(-dx) || !fits(-dy)) return false;
+    if (!fits(w-dx) || !fits(h-dy)) return false;
+    if (!fits(dx+cx-kx64) || !fits(dx+cx+kx64)) return false;
+    if (!fits(dy+cy-ky64) || !fits(dy+cy+ky64)) return false;
+    if (!fits(dx+dw-kx64) || !fits(dx+dw+kx64)) return false;
+    if (!fits(dy+dh-ky64) || !fits(dy+dh+ky64)) return false;
+    if (!fits(cx+cw+kx64) || !fits(cy+ch+ky64)) return false;
+    if (!fits(dx+cx+cw+kx64) || !fits(dx+cx+cw-kx64)) return false;
+    if (!fits(dy+cy+ch+ky64) || !fits(dy+cy+ch-ky64)) return false;
+    if (!fits(-dx-kx64) || !fits(w-dx+kx64)) return false;
+    if (!fits(-dy-ky64) || !fits(h-dy+ky64)) return false;
+    if (!fits(-dx-cx) || !fits(w-dx-cx)) return false;
+    if (!fits(-dy-cy) || !fits(h-dy-cy)) return false;
+    return true;
+}
 }
 void Layers::rebuild_story_base(const std::array<Layer,32>& slots,std::uint32_t hidden,bool apply_backdrop) {
     const auto last=screen_slot_;
@@ -876,11 +906,119 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
         ops.push_back(std::move(op));
         return true;
     };
+    const auto emit_blur_op=[&](const Layer& l,std::int32_t kind,const Texture& tex,const Rect& dst,
+                                int kx,int ky,int flags)->bool {
+        if (!gpu_blur_safe(dst,tex.content,canvas_w,canvas_h,kx,ky)) return false;
+        const auto token=gpu_texture_token(l.texture);
+        if (!token) return false;
+        GpuLayerOp op{};
+        op.kind=kind;
+        op.texture=l.texture;
+        op.texture_token=token;
+        op.content=tex.content;
+        op.destination=dst;
+        op.opacity=0;
+        op.use_alpha=false;
+        op.kernel_x=kx;
+        op.kernel_y=ky;
+        op.flags=flags;
+        ops.push_back(std::move(op));
+        return true;
+    };
+    enum class BlurOutcome { Skip, Emit, Fallback };
+    const auto emit_blur_family=[&](const Layer& l)->BlurOutcome {
+        if (!l.texture) return BlurOutcome::Skip;
+        const auto& tex=*l.texture;
+        if (tex.pixels.width==0 || tex.pixels.height==0 ||
+            tex.pixels.width>max_dimension || tex.pixels.height>max_dimension ||
+            tex.content.width!=static_cast<int>(tex.pixels.width) ||
+            tex.content.height!=static_cast<int>(tex.pixels.height) ||
+            tex.pixels.rgba.size()!=std::size_t{tex.pixels.width}*tex.pixels.height*4U)
+            return BlurOutcome::Fallback;
+        if (!l.effect_state) return BlurOutcome::Fallback;
+        const auto size=effects::blur_size(l);
+        const int kx=size[0],ky=size[1];
+        const Rect dst=effects::destination(l);
+        if (l.effect==77) {
+            const std::int64_t src_x=-static_cast<std::int64_t>(dst.x);
+            const std::int64_t src_y=-static_cast<std::int64_t>(dst.y);
+            // blur_screen_picture() returns without drawing unless the
+            // destination fully covers the canvas inside the texture canvas.
+            if (src_x<0 || src_y<0 || src_x+canvas_w>dst.width || src_y+canvas_h>dst.height ||
+                src_x+canvas_w>tex.canvas_width || src_y+canvas_h>tex.canvas_height)
+                return BlurOutcome::Skip;
+            if (kx==1 && ky==1) {
+                if (!emit_picture(l,{dst.x,dst.y,dst.width,dst.height},{0,0,dst.width,dst.height},
+                                  100,Color{},false))
+                    return BlurOutcome::Fallback;
+                return BlurOutcome::Emit;
+            }
+            if (kx>canvas_w || ky>canvas_h) return BlurOutcome::Skip;
+            if (!emit_blur_op(l,GpuLayerOp::Blur,tex,dst,kx,ky,0))
+                return BlurOutcome::Fallback;
+            return BlurOutcome::Emit;
+        }
+        const bool backgroundFlag=l.effect==126;
+        if (kx==1 && ky==1) {
+            // normal_picture(alpha = !background): 125 uses the colour-key
+            // fallback only when has_mask is false; it needs the texture canvas
+            // dimensions, which are exact when the crop is the whole canvas.
+            if (!backgroundFlag && !tex.has_mask) {
+                if (!(tex.content.x==0 && tex.content.y==0 &&
+                      tex.content.width==tex.canvas_width && tex.content.height==tex.canvas_height))
+                    return BlurOutcome::Fallback;
+            }
+            if (dst.x>=canvas_w || dst.y>=canvas_h || dst.width<=0 || dst.height<=0)
+                return BlurOutcome::Skip;
+            if (!gpu_blur_safe(dst,tex.content,canvas_w,canvas_h,1,1) ||
+                !gpu_rect_safe({0,0,dst.width,dst.height},dst,tex.content,canvas_w,canvas_h))
+                return BlurOutcome::Fallback;
+            const int flags=backgroundFlag?1:0;
+            if (!emit_blur_op(l,GpuLayerOp::BlurMask,tex,dst,1,1,flags))
+                return BlurOutcome::Fallback;
+            return BlurOutcome::Emit;
+        }
+        if (!backgroundFlag && !tex.has_mask) return BlurOutcome::Skip;
+        // blur_character() clamps the crop with the texture canvas dimensions;
+        // the op only carries content, so require the crop inside that canvas.
+        if (tex.content.x<0 || tex.content.y<0 ||
+            static_cast<std::int64_t>(tex.content.x)+tex.content.width>tex.canvas_width ||
+            static_cast<std::int64_t>(tex.content.y)+tex.content.height>tex.canvas_height)
+            return BlurOutcome::Fallback;
+        const int clip_left=std::max(0,tex.content.x);
+        const int clip_top=std::max(0,tex.content.y);
+        const int clip_right=static_cast<int>(std::min<std::int64_t>({tex.canvas_width,
+            static_cast<std::int64_t>(dst.width),static_cast<std::int64_t>(tex.content.x)+tex.content.width}));
+        const int clip_bottom=static_cast<int>(std::min<std::int64_t>({tex.canvas_height,
+            static_cast<std::int64_t>(dst.height),static_cast<std::int64_t>(tex.content.y)+tex.content.height}));
+        if (clip_left>=clip_right || clip_top>=clip_bottom) return BlurOutcome::Skip;
+        const int xl=kx/2,xr=kx-xl,yt=ky/2,yb=ky-yt;
+        const int left=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(dst.x)+clip_left-xl,0,canvas_w));
+        const int right=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(dst.x)+clip_right+xr,0,canvas_w));
+        const int top=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(dst.y)+clip_top-yt,0,canvas_h));
+        const int bottom=static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(dst.y)+clip_bottom+yb,0,canvas_h));
+        if (left>=right || top>=bottom) return BlurOutcome::Skip;
+        const bool repeat_bottom=!backgroundFlag && arg(l,8,0)!=0 && clip_bottom>1;
+        const int flags=(backgroundFlag?1:0)|(repeat_bottom?2:0);
+        if (!emit_blur_op(l,GpuLayerOp::BlurMask,tex,dst,kx,ky,flags))
+            return BlurOutcome::Fallback;
+        return BlurOutcome::Emit;
+    };
     for (unsigned i=0;i<last;++i) {
         if (hidden_&(std::uint32_t{1}<<i)) continue;
         const auto& l=slots_[i];
         if (!l.enabled || l.effect==66) continue;
         const bool background=i<4 || i+1==last;
+        // Phase 8 blur family (77/125/126) maps to PICTURE/BLUR/BLUR_MASK ops.
+        if (l.effect==77 || l.effect==125 || l.effect==126) {
+            const auto outcome=emit_blur_family(l);
+            if (outcome==BlurOutcome::Fallback) return false;
+            continue;
+        }
         // effects.cpp families (and MAE/saved screen dependencies) stay on the
         // software path until they are migrated.
         if (effects::known(l.effect)) return false;
@@ -1102,8 +1240,15 @@ Layers::GpuStoryView Layers::prepare_gpu_story(bool allow_scene_gpu) {
     if (scene_gpu) {
         gpu_ops_=std::move(ops);
         gpu_pending_slots_=slots_;
-        // GPU-scene frames never use effect state during CPU rebuilds.
-        for (auto& layer:gpu_pending_slots_) layer.effect_state.reset();
+        // GPU-scene frames never use effect state during CPU rebuilds, except
+        // the migrated blur family whose kernel interpolation seed and 126
+        // background cache live in State. Keep an isolated copy for rebuilds.
+        for (auto& layer:gpu_pending_slots_) {
+            if ((layer.effect==77 || layer.effect==125 || layer.effect==126) && layer.effect_state)
+                layer.effect_state=std::make_shared<effects::State>(*layer.effect_state);
+            else
+                layer.effect_state.reset();
+        }
         gpu_pending_hidden_=hidden_;
         gpu_pending_plane_=message_plane_;
         gpu_scene_unbuilt_=true;

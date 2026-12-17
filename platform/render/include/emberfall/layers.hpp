@@ -31,7 +31,7 @@ struct Texture {
 // platform/ffi/emberfall_render_backend.h). One op is one full-canvas pass
 // applied in order on top of the previous scene texture.
 struct GpuLayerOp {
-    enum Kind : std::int32_t { Picture = 1, Tint = 2 };
+    enum Kind : std::int32_t { Picture = 1, Tint = 2, Blur = 3, BlurMask = 4 };
     std::int32_t kind = 0;
     // Picture: crop pixels stay alive while the op vector is cached.
     std::shared_ptr<const Texture> texture;
@@ -43,6 +43,8 @@ struct GpuLayerOp {
     // Tint.
     std::array<std::int32_t,3> color{};
     std::int32_t alpha = 0;
+    // Blur / BlurMask (Phase 8 blur family).
+    std::int32_t kernel_x = 0, kernel_y = 0, flags = 0;
 };
 
 void paint_texture(Surface& out,const Texture& texture,Rect source,Point origin,int opacity=100);

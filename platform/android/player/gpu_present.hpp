@@ -67,6 +67,19 @@ inline void fill_render_layer_op(ef_render_layer_op& out,const GpuOp& op) noexce
     } else if (op.kind==EF_RENDER_OP_TINT) {
         out.color[0]=op.color[0]; out.color[1]=op.color[1]; out.color[2]=op.color[2];
         out.alpha=op.alpha;
+    } else if (op.kind==EF_RENDER_OP_BLUR || op.kind==EF_RENDER_OP_BLUR_MASK) {
+        if (op.texture) {
+            out.texture_rgba=op.texture->pixels.rgba.data();
+            out.texture_width=op.texture->pixels.width;
+            out.texture_height=op.texture->pixels.height;
+            out.has_mask=op.texture->has_mask?1:0;
+        }
+        out.texture_token=op.texture_token;
+        out.content={op.content.x,op.content.y,op.content.width,op.content.height};
+        out.destination={op.destination.x,op.destination.y,op.destination.width,op.destination.height};
+        out.opacity=op.kernel_x;
+        out.color[0]=op.kernel_y;
+        out.alpha=op.flags;
     }
 }
 
