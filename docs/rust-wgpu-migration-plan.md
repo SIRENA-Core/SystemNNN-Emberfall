@@ -1,7 +1,7 @@
 # Rust 胶水层 + C++ 核心 + wgpu 渲染：调研结论与实施计划（Android 优先）
 
 - 日期：2026-12-17
-- 状态：**实施完成（Phase 0–7 首版）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)、Phase 7（桌面菜单首版，见本文件所在提交）；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 首版完成标题/系统菜单/读取存档/环境设定与桌面存档槽，鉴赏/图表/modal 等更完整 UI 仍为远期项；会话层评估结论为维持 D3（保留 C++ `GameSession`）。
+- 状态：**实施完成（Phase 0–7 首版）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)、`7f67498`(P7)；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 首版完成标题/系统菜单/读取存档/环境设定与桌面存档槽，鉴赏/图表/modal 等更完整 UI 仍为远期项；会话层评估结论为维持 D3（保留 C++ `GameSession`）。**Phase 8（Android 正式替代收口：真机验收矩阵 + 剩余特效族迁移）已排定并启动**，见下文 Phase 8。
 - 目标：将项目改造为「Rust 胶水层调用 C++ 核心，渲染走 wgpu」，Android 优先落地，桌面宿主随后
 
 ## 0. 结论摘要
@@ -250,6 +250,27 @@ platform/ffi/                    # 新增 C ABI 门面：emberfall_c.h + emberfa
 
 - 用 modal/chart/地点/status 的 C ABI + `emberfall-text` 补齐桌面菜单类 UI；是否把 `GameSession` 重写到 Rust 另行评估。
 - 首版（2026-12-17，见 [docs/phase-reports/phase-7.md](phase-reports/phase-7.md)）：已实现标题/系统菜单/读取存档/环境设定、桌面存档槽（`sav/emberfall-desktop-slot1.sav` 原子写）与 `--ui-capture` 无头菜单抓图，未扩展 C ABI/Android；会话层评估结论为**维持 D3（保留 C++ `GameSession`）**；modal/chart/地点/status 与鉴赏 UI 留待后续迭代。
+
+### Phase 8（Android 正式替代收口）— 真机验收矩阵与剩余特效族迁移
+
+- 背景：Phase 0–7 已使 Android 运行在 Rust cdylib + wgpu 呈现/合成链路上（首版特效子集 + 100% 自动回退软件 `Layers`），并在 TB375FC 上完成开屏 0 像素差异与部分功能真机抽查。要判定「Android 正式替代原渲染」仍需补齐真机全功能矩阵与剩余特效族迁移；计划与逐项证据登记在 `docs/phase-reports/phase-8.md`（执行中更新）。
+- 任务：
+  1. **真机验收矩阵**（优先已连接真机 TB375FC：Android 16 / Mali-G615 MC5 / Vulkan 1.3；API 26 设备/模拟器作补充）：
+     - 基础链路：启动 → 开场 → 标题；新的游戏；读取存档 / 快速存档 / 覆盖确认；系统菜单全部项（存档、读取、环境设定、文本记录/回想、隐藏对话框、TextSkip、自动模式、回到游戏、结束游戏）；环境设定全部页（音效、画面·文本、彩蛋、滑条/角色音量/阅读字号）；返回剧情继续推进。
+     - 扩展链路：鉴赏（CG 鉴赏、回想、音乐鉴赏、影片鉴赏）、影片播放/跳过与 `codecerror` 分支、流程图（chart）、小游戏 / 背包 / 商店、旧输入日志回放（`GameRunner`）、TYN `split` 导出包启动。
+     - 每项记录：操作步骤、截图（`build/device/phase8-*.png`）、GPU 统计日志（`story_gpu/legacy/scene_gpu/scene_legacy/failures`）、`logcat` FATAL/ANR 扫描、结果表（通过/失败/阻塞 + 备注）；长跑 5–10 分钟自动推进检查进程存活/内存/无 fatal；记录性能基线（`avg_us`、帧耗时/间隔、内存）。
+  2. **剩余特效族迁移（Phase 4c 续）**：
+     - 按真实游戏 `scene_legacy` 触发频率排优先级分批推进：先高频家族（如 77/126/52 等），再 9/61/65 与其余整屏着色类、几何/重采样类、有状态/粒子类、自读目标类（RTT），以及 96 种 wipe、末槽激活/backdrop/saved_/overlap 等当前触发整帧回退的路径。
+     - 每批要求：C++ `prepare_gpu_story()` 发射受支持 op（任一不支持则原子丢弃回退）、Rust `layer_compose`/WGSL 整数等价实现、host 双后端逐字节差分（CPU oracle vs GPU，含参数边界与随机组合）、真机 `failures=0` 且 `scene_legacy` 占比下降；目标：固定开场/正文场景 `scene_legacy` 由 347/1068 降至 <20%（或完成高频家族清单），软件回退保持 100%。
+  3. **打包与发布收尾**：
+     - 评估并实现 `--layout single` / static FFmpeg 的 Rust APK（如单包发布需要）；Windows/WSL 发布链回归（可选）。
+     - 新 APK 不覆盖既有基线文件名；同签名覆盖升级；`apksigner` v2/v3、`zipalign -P 16 -c 4`、16KB 页与 `lib/` 仅 `libsystemnnn.so` + 5 个 FFmpeg 库校验。
+  4. **验收门禁与记录**：
+     - `cargo test --locked`、`cargo deny check licenses bans sources`、C++ `ctest` 21/21、Android JVM 回归（`MovieContinuationTest`/`PcSaveInteropTest`/`GameSaveTest` 等）、`platform/ffi/tools/check_jni_exports.py`、APK 校验与真机矩阵结果全部登记到 `docs/phase-reports/phase-8.md`；每批改动提交一次，阶段完成记录提交哈希。
+- 验收：
+  - 真机验收矩阵逐项有记录（截图/日志/结果），无 FATAL/ANR，进程存活，GPU `failures=0`；
+  - 高频特效族迁移后真机 `scene_legacy` 明显下降且与软件 oracle 逐字节一致（host 差分测试通过），未迁移项 100% 回退；
+  - 门禁全绿、APK 校验通过且可同签名覆盖升级；对照 0.8.1 行为无回归。
 
 ## 5. 测试与验证策略
 
