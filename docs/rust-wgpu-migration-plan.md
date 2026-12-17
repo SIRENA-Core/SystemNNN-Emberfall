@@ -1,7 +1,7 @@
 # Rust 胶水层 + C++ 核心 + wgpu 渲染：调研结论与实施计划（Android 优先）
 
 - 日期：2026-12-17
-- 状态：**实施完成（Phase 0–7 首版）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)、`7f67498`(P7)；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 首版完成标题/系统菜单/读取存档/环境设定与桌面存档槽，鉴赏/图表/modal 等更完整 UI 仍为远期项；会话层评估结论为维持 D3（保留 C++ `GameSession`）。**Phase 8（Android 正式替代收口：真机验收矩阵 + 剩余特效族迁移）已排定并启动**，见下文 Phase 8。
+- 状态：**实施完成（Phase 0–7 首版）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)、`7f67498`(P7)；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 首版完成标题/系统菜单/读取存档/环境设定与桌面存档槽，鉴赏/图表/modal 等更完整 UI 仍为远期项；会话层评估结论为维持 D3（保留 C++ `GameSession`）。**Phase 8（Android 正式替代收口：真机验收矩阵 + 剩余特效族迁移）进行中，第一批已完成**：p5 真机矩阵基线走查、特效 52/9/65/61（`4f55884`）与 blur 77/125/126（`8d84f8d`）GPU 迁移、新 APK `-rust-p8` 真机同签名验证（`failures=0`、`scene_legacy` 占比 52.8%→36.2%）；剩余矩阵项与后续特效族见 [docs/phase-reports/phase-8.md](phase-reports/phase-8.md)。
 - 目标：将项目改造为「Rust 胶水层调用 C++ 核心，渲染走 wgpu」，Android 优先落地，桌面宿主随后
 
 ## 0. 结论摘要
