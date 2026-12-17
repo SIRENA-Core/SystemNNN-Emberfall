@@ -20,6 +20,10 @@ pub struct Options {
     pub wav_ms: u32,
     pub sample_rate: Option<u32>,
     pub choice: u32,
+    /// Window mode starts in the story directly (skips the title menu).
+    pub no_title: bool,
+    /// Headless capture of the menu overlays into this directory.
+    pub ui_capture: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -37,13 +41,15 @@ impl Default for Options {
             wav_ms: 3_000,
             sample_rate: None,
             choice: 1,
+            no_title: false,
+            ui_capture: None,
         }
     }
 }
 
 pub const USAGE: &str = "\
 emberfall-desktop --game PATH [--entry sys.spt] [--frames N] [--headless]
-                  [--auto] [--capture DIR] [--no-audio]
+                  [--auto] [--capture DIR] [--no-audio] [--no-title] [--ui-capture DIR]
                   [--wav FILE] [--wav-start-ms N] [--wav-ms N]
                   [--sample-rate HZ] [--choice N]
 
@@ -59,7 +65,9 @@ emberfall-desktop --game PATH [--entry sys.spt] [--frames N] [--headless]
   --wav-start-ms N  WAV window start (default 0)
   --wav-ms N        WAV window length (default 3000)
   --sample-rate HZ  Session sample rate (default: device rate, else 44100)
-  --choice N        Auto/manual choice index to submit (default 1)";
+  --choice N        Auto/manual choice index to submit (default 1)
+  --no-title        Window mode: skip the title menu and start the story
+  --ui-capture DIR  Headless: write title/sysmenu/load/settings/story PNGs and exit";
 
 fn value_for(arguments: &[String], index: &mut usize, key: &str) -> Result<String, String> {
     *index += 1;
@@ -110,6 +118,10 @@ pub fn parse(arguments: &[String]) -> Result<Options, String> {
                 options.choice = value;
             }
             "--help" | "-h" => return Err(USAGE.to_string()),
+            "--no-title" => options.no_title = true,
+            "--ui-capture" => {
+                options.ui_capture = Some(PathBuf::from(value_for(arguments, &mut index, key)?));
+            }
             other => return Err(format!("unknown option: {other}\n\n{USAGE}")),
         }
         index += 1;
@@ -119,6 +131,10 @@ pub fn parse(arguments: &[String]) -> Result<Options, String> {
     }
     if options.wav_ms == 0 && options.wav.is_some() {
         return Err("--wav-ms must be positive".to_string());
+    }
+    // UI capture renders offscreen, so it always runs headless.
+    if options.ui_capture.is_some() {
+        options.headless = true;
     }
     // Headless runs cannot wait for user input.
     if options.headless {
@@ -175,5 +191,14 @@ mod tests {
             .contains("unknown option"));
         assert!(parse(&args(&["--frames", "0"])).expect_err("zero").contains("positive"));
         assert!(parse(&args(&["--choice", "0"])).expect_err("choice").contains("positive"));
+    }
+
+    #[test]
+    fn ui_capture_implies_headless_and_auto() {
+        let options = parse(&args(&["--ui-capture", "build/ui"])).expect("parse");
+        assert_eq!(options.ui_capture, Some(PathBuf::from("build/ui")));
+        assert!(options.headless);
+        assert!(options.auto);
+        assert!(USAGE.contains("[--no-title] [--ui-capture DIR]"));
     }
 }

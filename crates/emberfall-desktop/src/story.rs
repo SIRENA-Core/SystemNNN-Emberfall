@@ -2,12 +2,12 @@
 //! updates, audio pull, presentation and capture. Used by both the headless
 //! loop and the winit event loop.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use emberfall::{
-    AudioSettings, FrameState, Input, MessagePlane, MessagePlaneDesc, Session, SessionOptions,
-    SurfaceKind, Wait,
+    AudioSettings, FrameState, Input, MessagePlane, MessagePlaneDesc, Runtime, Session,
+    SessionOptions, SurfaceKind, Wait,
 };
 use emberfall_audio::AudioOutput;
 use emberfall_gpu::{HeadlessPresenter, WindowPresenter};
@@ -58,6 +58,7 @@ pub enum DialogueHold {
     Millis(u64),
 }
 
+#[derive(Debug, Clone)]
 pub struct StoryOptions {
     pub game: PathBuf,
     pub entry: String,
@@ -108,6 +109,8 @@ struct LineLog {
 /// The running story session plus its text/message-plane and audio state.
 pub struct Story {
     session: Session,
+    runtime: Runtime,
+    options: StoryOptions,
     decoder: GameTextDecoder,
     renderer: TextPlaneRenderer,
     plane: Option<MessagePlane>,
@@ -145,16 +148,9 @@ pub struct Story {
 
 impl Story {
     pub fn new(options: &StoryOptions) -> Result<Self, String> {
-        let mut session_options = SessionOptions::default();
-        session_options.entry = options.entry.clone();
-        session_options.standalone_script = false;
-        let mut audio = AudioSettings::default();
-        audio.sample_rate = options.sample_rate;
-        audio.enabled = options.audio_enabled;
-        session_options.audio = audio;
-        session_options.queue_audio_events = false;
-        let session = Session::create(&options.game, &session_options)
-            .map_err(|error| format!("session create: {error}"))?;
+        let runtime = Runtime::create(&options.game)
+            .map_err(|error| format!("runtime create: {error}"))?;
+        let session = Self::create_session(&runtime, options)?;
         let decoder = GameTextDecoder::load(&options.game)
             .map_err(|error| format!("text decoder: {error}"))?;
         let renderer = TextPlaneRenderer::new();
@@ -209,6 +205,8 @@ impl Story {
 
         let mut story = Self {
             session,
+            runtime,
+            options: options.clone(),
             decoder,
             renderer,
             plane: None,
@@ -244,16 +242,61 @@ impl Story {
             final_written: false,
         };
         // Prefer the engine's configured canvas over the fallback.
-        if let Ok(view) = story.session.borrow_surface(SurfaceKind::Main) {
-            if view.width > 0 && view.height > 0 {
-                story.canvas = (view.width, view.height);
-            }
-        }
+        story.sync_canvas();
         println!(
             "[desktop] session ready canvas={}x{} entry={}",
             story.canvas.0, story.canvas.1, options.entry
         );
         Ok(story)
+    }
+
+    /// Builds a session on `runtime` with the story's entry/audio options.
+    fn create_session(runtime: &Runtime, options: &StoryOptions) -> Result<Session, String> {
+        let mut session_options = SessionOptions::default();
+        session_options.entry = options.entry.clone();
+        session_options.standalone_script = false;
+        let mut audio = AudioSettings::default();
+        audio.sample_rate = options.sample_rate;
+        audio.enabled = options.audio_enabled;
+        session_options.audio = audio;
+        session_options.queue_audio_events = false;
+        let with_runtime = session_options.with_runtime(runtime);
+        Session::create(&options.game, &with_runtime)
+            .map_err(|error| format!("session create: {error}"))
+    }
+
+    /// Creates a fresh session sharing the live runtime context.
+    fn create_shared_session(&self) -> Result<Session, String> {
+        Self::create_session(&self.runtime, &self.options)
+    }
+
+    /// Clears desktop transfer state after the session is replaced. `last_rgb`
+    /// is intentionally kept so `final.png` still holds the last story frame.
+    fn reset_desktop_state(&mut self) {
+        self.plane = None;
+        self.plane_key = None;
+        self.line_key = None;
+        self.line_frames = 0;
+        self.line_seen = None;
+        self.pending_line = None;
+        self.pending_capture_sequence = None;
+        self.last_wait = Wait::Running;
+        self.last_sequence = 0;
+        self.last_remaining_frames = 0;
+        self.last_selection = None;
+        self.last_place = None;
+        self.pending_advance = false;
+        self.pending_choice = None;
+        self.frames = 0;
+        self.frame_ms = 20;
+    }
+
+    fn sync_canvas(&mut self) {
+        if let Ok(view) = self.session.borrow_surface(SurfaceKind::Main) {
+            if view.width > 0 && view.height > 0 {
+                self.canvas = (view.width, view.height);
+            }
+        }
     }
 
     pub fn canvas_size(&self) -> (u32, u32) {
@@ -262,6 +305,88 @@ impl Story {
 
     pub fn frame_ms(&self) -> u32 {
         self.frame_ms
+    }
+
+    /// Serializes the last presented frame as a PC save (desktop slot data).
+    pub fn export_desktop_save(&mut self) -> Result<Vec<u8>, String> {
+        self.session
+            .export_presented_pc_save()
+            .map_err(|error| format!("export pc save: {error}"))
+    }
+
+    /// Restores a PC save into a fresh session on the shared runtime and resets
+    /// desktop planes. On failure the current session is left untouched.
+    pub fn load_pc_save_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut candidate = self.create_shared_session()?;
+        candidate
+            .load_pc_save_candidate(bytes, Some(&self.session))
+            .map_err(|error| format!("restore pc save: {error}"))?;
+        self.session = candidate;
+        self.session.clear_message_plane();
+        self.reset_desktop_state();
+        self.sync_canvas();
+        Ok(())
+    }
+
+    /// Starts a new game: replaces the session with a fresh one sharing the
+    /// live runtime context (title-screen volume changes are preserved).
+    pub fn reset_new(&mut self) -> Result<(), String> {
+        let session = self.create_shared_session()?;
+        self.session = session;
+        self.reset_desktop_state();
+        self.sync_canvas();
+        Ok(())
+    }
+
+    pub fn list_saves(&self) -> Vec<crate::saves::SaveEntry> {
+        crate::saves::list_saves(&self.options.game, &self.decoder)
+    }
+
+    pub fn latest_save(&self) -> Option<PathBuf> {
+        crate::saves::latest_save(&self.options.game)
+    }
+
+    pub fn save_desktop_slot(&mut self) -> Result<PathBuf, String> {
+        let bytes = self.export_desktop_save()?;
+        let path = crate::saves::desktop_slot_path(&self.options.game);
+        crate::saves::write_atomic(&path, &bytes)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        Ok(path)
+    }
+
+    pub fn load_save_path(&mut self, path: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        self.load_pc_save_bytes(&bytes)
+    }
+
+    /// Reads a runtime parameter (volume IDs 100/101/102/108).
+    pub fn volume(&self, id: u32) -> i32 {
+        self.runtime.get_parameter(id).unwrap_or(0)
+    }
+
+    /// Clamps to 0..100, updates the shared runtime and applies it live.
+    pub fn set_volume(&mut self, id: u32, value: i32) -> Result<(), String> {
+        let clamped = value.clamp(0, 100);
+        if !self.runtime.set_parameter(id, clamped) {
+            return Err(format!("unsupported runtime parameter {id}"));
+        }
+        let mut audio = self
+            .session
+            .audio()
+            .map_err(|error| format!("audio handle: {error}"))?;
+        audio
+            .apply_runtime_parameters()
+            .map_err(|error| format!("apply runtime parameters: {error}"))
+    }
+
+    /// Copies the currently composed main surface without advancing.
+    pub fn copy_current_frame(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        let surface = self
+            .session
+            .copy_surface(SurfaceKind::Main)
+            .map_err(|error| format!("copy surface: {error}"))?;
+        Ok((surface.width, surface.height, surface.rgb))
     }
 
     pub fn request_advance(&mut self) {
@@ -666,6 +791,26 @@ impl Story {
         Ok(())
     }
 
+    /// Writes `final.png` from the last story frame held in memory. Used when
+    /// the window presenter holds a menu overlay so menus never overwrite the
+    /// story capture; does nothing before any story frame was rendered.
+    pub fn write_final_capture_story(&mut self) -> Result<(), String> {
+        if self.final_written {
+            return Ok(());
+        }
+        let Some(dir) = self.capture.clone() else {
+            return Ok(());
+        };
+        if self.last_rgb.is_empty() {
+            return Ok(());
+        }
+        let path = dir.join("final.png");
+        write_rgb_png(&path, self.canvas.0, self.canvas.1, &self.last_rgb)?;
+        self.final_written = true;
+        println!("[desktop] captured {}", path.display());
+        Ok(())
+    }
+
     /// Finishes WAV export and prints the session/audio statistics.
     pub fn shutdown(&mut self) {
         if let Some(wav) = self.wav.take() {
@@ -715,5 +860,126 @@ fn decode_or_empty(decoder: &GameTextDecoder, bytes: &[u8]) -> String {
             );
             String::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULT_GAME: &str =
+        "/Volumes/HUAWEI-M2LITE/game/魔法少女消耗战线 死终Ω神盾/DeadEndAegis [zh]";
+
+    fn test_game_root() -> Option<PathBuf> {
+        let root = match std::env::var_os("EMBERFALL_TEST_GAME") {
+            Some(value) => PathBuf::from(value),
+            None => PathBuf::from(DEFAULT_GAME),
+        };
+        if root.join("spt").join("sys.spt").is_file() {
+            Some(root)
+        } else {
+            eprintln!(
+                "story: game directory {} not found; skipping real-game test",
+                root.display()
+            );
+            None
+        }
+    }
+
+    struct TestPresenter {
+        frames: u32,
+    }
+
+    impl FramePresenter for TestPresenter {
+        fn present_rgb(&mut self, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+            assert_eq!(rgb.len(), width as usize * height as usize * 3);
+            self.frames += 1;
+            Ok(())
+        }
+
+        fn capture_rgba(&self) -> Result<Vec<u8>, String> {
+            Err("no gpu readback in tests".to_string())
+        }
+    }
+
+    fn story_options(game: PathBuf) -> StoryOptions {
+        StoryOptions {
+            game,
+            entry: "sys.spt".to_string(),
+            sample_rate: 44_100,
+            audio_enabled: true,
+            open_audio_device: false,
+            wav: None,
+            capture: None,
+            frame_limit: None,
+            choice: 1,
+            auto: false,
+            hold: DialogueHold::Frames(1),
+            timing: TimingMode::Virtual,
+        }
+    }
+
+    #[test]
+    fn real_game_load_reset_and_runtime_lifecycle() {
+        let Some(root) = test_game_root() else {
+            return;
+        };
+        let options = story_options(root);
+        let mut story = Story::new(&options).expect("story create");
+        let mut presenter = TestPresenter { frames: 0 };
+        let mut reached_dialogue = false;
+        for _ in 0..120 {
+            let tick = story.tick(0, &mut presenter).expect("tick");
+            assert!(!tick.error, "story tick error: {}", tick.reason);
+            assert!(!tick.finished, "story finished early: {}", tick.reason);
+            if tick.wait == Wait::Dialogue {
+                reached_dialogue = true;
+                break;
+            }
+        }
+        assert!(reached_dialogue, "story did not reach a dialogue");
+        assert!(presenter.frames > 0);
+
+        // (1) Export a desktop save from the first presented frames.
+        let save_bytes = story.export_desktop_save().expect("export desktop save");
+        assert!(!save_bytes.is_empty());
+
+        // (2) Adjust a runtime volume before loading.
+        story.set_volume(100, 55).expect("set volume 55");
+        assert_eq!(story.volume(100), 55);
+
+        // (3) Loading a save shares the runtime: volumes survive and later
+        // adjustments apply to the live session.
+        story
+            .load_pc_save_bytes(&save_bytes)
+            .expect("load pc save bytes");
+        assert_eq!(story.volume(100), 55);
+        story
+            .set_volume(100, 70)
+            .expect("set volume 70 after load");
+        assert_eq!(story.volume(100), 70);
+        let tick = story.tick(0, &mut presenter).expect("tick after load");
+        assert!(!tick.error, "tick after load error: {}", tick.reason);
+
+        // (4) A new game keeps the runtime (title-screen volumes survive).
+        story.reset_new().expect("reset new");
+        assert_eq!(story.volume(100), 70);
+        let tick = story.tick(0, &mut presenter).expect("tick after reset");
+        assert!(!tick.error, "tick after reset error: {}", tick.reason);
+
+        // (5) A corrupt save is rejected and leaves the live session intact.
+        let bad_path = std::env::temp_dir().join(format!(
+            "emberfall-desktop-bad-save-{}.sav",
+            std::process::id()
+        ));
+        std::fs::write(&bad_path, b"not a pc save").expect("write bad save");
+        let error = story
+            .load_save_path(&bad_path)
+            .expect_err("corrupt save must be rejected");
+        assert!(!error.is_empty());
+        let _ = std::fs::remove_file(&bad_path);
+        assert_eq!(story.volume(100), 70);
+        let tick = story.tick(0, &mut presenter).expect("tick after failed load");
+        assert!(!tick.error, "tick after failed load error: {}", tick.reason);
     }
 }

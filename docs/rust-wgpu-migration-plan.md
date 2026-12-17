@@ -1,7 +1,7 @@
 # Rust 胶水层 + C++ 核心 + wgpu 渲染：调研结论与实施计划（Android 优先）
 
 - 日期：2026-12-17
-- 状态：**实施完成（Phase 0–6）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 为计划内可选/远期项，未实施。
+- 状态：**实施完成（Phase 0–7 首版）**。逐阶段提交：`046a7a1`(P0)、`f667f3b`(P1)、`e53eb25`(P2a)、`1977fa0`(P2b)、`3915f76`(P3)、`be42161`(P4)、`9b85e69`(P5)、`7d76ce5`(P6)、Phase 7（桌面菜单首版，见本文件所在提交）；逐阶段记录见 [docs/phase-reports/](phase-reports/)。Phase 7 首版完成标题/系统菜单/读取存档/环境设定与桌面存档槽，鉴赏/图表/modal 等更完整 UI 仍为远期项；会话层评估结论为维持 D3（保留 C++ `GameSession`）。
 - 目标：将项目改造为「Rust 胶水层调用 C++ 核心，渲染走 wgpu」，Android 优先落地，桌面宿主随后
 
 ## 0. 结论摘要
@@ -249,6 +249,7 @@ platform/ffi/                    # 新增 C ABI 门面：emberfall_c.h + emberfa
 ### Phase 7（可选/远期）— 桌面菜单/存读档/鉴赏 UI；是否最终全 Rust 会话层
 
 - 用 modal/chart/地点/status 的 C ABI + `emberfall-text` 补齐桌面菜单类 UI；是否把 `GameSession` 重写到 Rust 另行评估。
+- 首版（2026-12-17，见 [docs/phase-reports/phase-7.md](phase-reports/phase-7.md)）：已实现标题/系统菜单/读取存档/环境设定、桌面存档槽（`sav/emberfall-desktop-slot1.sav` 原子写）与 `--ui-capture` 无头菜单抓图，未扩展 C ABI/Android；会话层评估结论为**维持 D3（保留 C++ `GameSession`）**；modal/chart/地点/status 与鉴赏 UI 留待后续迭代。
 
 ## 5. 测试与验证策略
 

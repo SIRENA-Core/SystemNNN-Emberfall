@@ -2,8 +2,11 @@
 //! cosmic-text message plane over the C++ engine session.
 
 mod cli;
+mod menu;
 mod png_out;
+mod saves;
 mod story;
+mod ui_smoke;
 mod wav;
 mod window_app;
 
@@ -85,11 +88,20 @@ fn run(options: &cli::Options) -> Result<i32, String> {
         sample_rate,
         if options.no_audio { "off" } else { "device" }
     );
-    let story = Story::new(&story_options)?;
+    let mut story = Story::new(&story_options)?;
+    if let Some(dir) = &options.ui_capture {
+        return match ui_smoke::run(&mut story, dir) {
+            Ok(()) => Ok(0),
+            Err(error) => {
+                eprintln!("[desktop] ui capture failed: {error}");
+                Ok(1)
+            }
+        };
+    }
     if options.headless {
         run_headless(story)
     } else {
-        Ok(window_app::run(story))
+        Ok(window_app::run(story, !options.no_title))
     }
 }
 

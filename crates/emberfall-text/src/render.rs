@@ -91,6 +91,21 @@ pub struct PlaneInput<'a> {
     pub show_window: bool,
 }
 
+/// Options for the desktop menu overlay rendered by
+/// [`TextPlaneRenderer::render_menu`].
+#[derive(Debug, Clone, Default)]
+pub struct MenuPlaneInput<'a> {
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub title: &'a str,
+    pub items: &'a [String],
+    /// Zero-based index of the highlighted item (out-of-range values are
+    /// clamped to the last item).
+    pub selected: usize,
+    /// Optional hint or status line shown under the list.
+    pub detail: Option<&'a str>,
+}
+
 struct Layout {
     box_x: f32,
     box_y: f32,
@@ -205,6 +220,141 @@ impl TextPlaneRenderer {
         }
         if !input.options.is_empty() {
             self.draw_options(&mut plane, input, &layout);
+        }
+        plane
+    }
+
+    /// Renders a translucent full-screen menu overlay: dimmed backdrop, a
+    /// centred panel, the title, selectable items with a highlighted row and
+    /// an optional detail line.
+    pub fn render_menu(&mut self, input: &MenuPlaneInput<'_>) -> PlaneBuffers {
+        let width = input.canvas_width;
+        let height = input.canvas_height;
+        let mut plane = PlaneBuffers::new(width, height);
+        if width == 0 || height == 0 {
+            return plane;
+        }
+        let w = width as f32;
+        let h = height as f32;
+        fill_round_rect(
+            &mut plane,
+            0,
+            0,
+            width as i32,
+            height as i32,
+            0,
+            premul([0, 0, 0], 180),
+        );
+        let title_font = (h * 0.05).clamp(26.0, 44.0);
+        let item_font = (h * 0.042).clamp(22.0, 36.0);
+        let item_row = item_font * 1.65;
+        let detail_font = (h * 0.027).clamp(15.0, 24.0);
+        let padding = (w * 0.04).clamp(18.0, 48.0);
+        let max_w = (w - 24.0).max(1.0);
+        let min_w = 280.0_f32.min(max_w);
+        let panel_w = (w * 0.56).clamp(min_w, max_w);
+        let max_panel_h = (h - 16.0).max(1.0);
+        let title_block = if input.title.is_empty() {
+            0.0
+        } else {
+            title_font * 1.8
+        };
+        let detail_block = if input.detail.is_some() {
+            detail_font * 2.0
+        } else {
+            0.0
+        };
+        let fixed_h = title_block + detail_block + padding * 2.0;
+        // Only render a window of rows that fits inside the panel; keep the
+        // selected row visible inside that window.
+        let max_rows = (((max_panel_h - fixed_h).max(0.0)) / item_row)
+            .floor()
+            .max(1.0) as usize;
+        let total = input.items.len();
+        let visible_rows = total.min(max_rows).max(1);
+        let selected = input.selected.min(total.saturating_sub(1));
+        let start = selected
+            .saturating_sub(visible_rows.saturating_sub(1))
+            .min(total.saturating_sub(visible_rows));
+        let shown_end = (start + visible_rows).min(total);
+        let shown = &input.items[start.min(total)..shown_end];
+        let panel_h =
+            (title_block + item_row * visible_rows as f32 + detail_block + padding * 2.0)
+                .min(max_panel_h);
+        let x0 = ((w - panel_w) * 0.5).round();
+        let y0 = ((h - panel_h) * 0.5).round();
+        let radius = (panel_h * 0.04).clamp(8.0, 22.0) as i32;
+        fill_round_rect(
+            &mut plane,
+            x0 as i32,
+            y0 as i32,
+            (x0 + panel_w) as i32,
+            (y0 + panel_h) as i32,
+            radius,
+            premul([170, 180, 205], 120),
+        );
+        fill_round_rect(
+            &mut plane,
+            x0 as i32 + 2,
+            y0 as i32 + 2,
+            (x0 + panel_w) as i32 - 2,
+            (y0 + panel_h) as i32 - 2,
+            (radius - 2).max(2),
+            premul([10, 13, 24], 232),
+        );
+        let text_w = (panel_w - padding * 2.0).max(1.0);
+        let mut y = y0 + padding * 0.8;
+        if !input.title.is_empty() {
+            self.draw_text(
+                &mut plane,
+                input.title,
+                x0 + padding,
+                y,
+                text_w,
+                title_font * 1.5,
+                title_font,
+                title_font * 1.25,
+                Color::rgb(120, 214, 255),
+            );
+            y += title_font * 1.8;
+        }
+        for (offset, item) in shown.iter().enumerate() {
+            let active = start + offset == selected;
+            let (label, color) = if active {
+                (
+                    format!("▶ {item}"),
+                    Color::rgb(255, 214, 120),
+                )
+            } else {
+                (format!("  {item}"), Color::rgb(232, 236, 245))
+            };
+            self.draw_text(
+                &mut plane,
+                &label,
+                x0 + padding,
+                y,
+                text_w,
+                item_row,
+                item_font,
+                item_font * 1.3,
+                color,
+            );
+            y += item_row;
+        }
+        if let Some(detail) = input.detail {
+            if !detail.is_empty() {
+                self.draw_text(
+                    &mut plane,
+                    detail,
+                    x0 + padding,
+                    y + detail_font * 0.5,
+                    text_w,
+                    detail_font * 2.4,
+                    detail_font,
+                    detail_font * 1.35,
+                    Color::rgb(176, 188, 210),
+                );
+            }
         }
         plane
     }
@@ -576,6 +726,107 @@ fn blend_plane_pixel(plane: &mut PlaneBuffers, x: i32, y: i32, source: [u8; 4]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_plane_renders_and_selection_changes_pixels() {
+        let mut renderer = TextPlaneRenderer::new();
+        let items = vec![
+            "新的游戏".to_string(),
+            "继续游戏".to_string(),
+            "退出".to_string(),
+        ];
+        let first = renderer.render_menu(&MenuPlaneInput {
+            canvas_width: 640,
+            canvas_height: 360,
+            title: "SystemNNN-Emberfall",
+            items: &items,
+            selected: 0,
+            detail: Some("Enter 确认"),
+        });
+        assert_eq!((first.width, first.height, first.stride), (640, 360, 640 * 4));
+        assert_eq!(first.rgba_premultiplied.len(), 640 * 360 * 4);
+        assert!(first.has_content());
+        for pixel in first.rgba_premultiplied.chunks_exact(4) {
+            assert!(pixel[0] <= pixel[3] && pixel[1] <= pixel[3] && pixel[2] <= pixel[3]);
+        }
+        let second = renderer.render_menu(&MenuPlaneInput {
+            canvas_width: 640,
+            canvas_height: 360,
+            title: "SystemNNN-Emberfall",
+            items: &items,
+            selected: 1,
+            detail: Some("Enter 确认"),
+        });
+        assert_ne!(first.rgba_premultiplied, second.rgba_premultiplied);
+    }
+
+    #[test]
+    fn menu_renders_on_narrow_canvases_without_panicking() {
+        let mut renderer = TextPlaneRenderer::new();
+        let items = vec![
+            "新的游戏".to_string(),
+            "继续游戏".to_string(),
+            "退出".to_string(),
+        ];
+        for (width, height) in [(200u32, 120u32), (240, 180)] {
+            let plane = renderer.render_menu(&MenuPlaneInput {
+                canvas_width: width,
+                canvas_height: height,
+                title: "SystemNNN-Emberfall",
+                items: &items,
+                selected: 1,
+                detail: Some("↑/↓ 选择    Enter 确认    Esc 退出"),
+            });
+            assert_eq!(
+                (plane.width, plane.height, plane.stride),
+                (width, height, width as usize * 4)
+            );
+            assert_eq!(
+                plane.rgba_premultiplied.len(),
+                width as usize * height as usize * 4
+            );
+            assert!(plane.has_content());
+            for pixel in plane.rgba_premultiplied.chunks_exact(4) {
+                assert!(pixel[0] <= pixel[3] && pixel[1] <= pixel[3] && pixel[2] <= pixel[3]);
+            }
+        }
+    }
+
+    #[test]
+    fn long_menu_list_scrolls_to_the_selected_item() {
+        let mut renderer = TextPlaneRenderer::new();
+        let items: Vec<String> = (0..30).map(|index| format!("存档槽 {index}")).collect();
+        let first = renderer.render_menu(&MenuPlaneInput {
+            canvas_width: 320,
+            canvas_height: 180,
+            title: "读取存档",
+            items: &items,
+            selected: 0,
+            detail: Some("↑/↓ 选择    Enter 读取    Esc 返回"),
+        });
+        let last = renderer.render_menu(&MenuPlaneInput {
+            canvas_width: 320,
+            canvas_height: 180,
+            title: "读取存档",
+            items: &items,
+            selected: 29,
+            detail: Some("↑/↓ 选择    Enter 读取    Esc 返回"),
+        });
+        assert_eq!((first.width, first.height), (320, 180));
+        assert_eq!((last.width, last.height), (320, 180));
+        assert!(first.has_content() && last.has_content());
+        assert_ne!(first.rgba_premultiplied, last.rgba_premultiplied);
+        // Out-of-range selections clamp instead of panicking or vanishing.
+        let clamped = renderer.render_menu(&MenuPlaneInput {
+            canvas_width: 320,
+            canvas_height: 180,
+            title: "读取存档",
+            items: &items,
+            selected: 100,
+            detail: Some("↑/↓ 选择    Enter 读取    Esc 返回"),
+        });
+        assert_eq!(last, clamped);
+    }
 
     fn sample_input(width: u32, height: u32) -> PlaneInput<'static> {
         PlaneInput {

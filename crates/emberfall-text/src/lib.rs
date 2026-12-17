@@ -20,4 +20,4 @@ pub mod decode;
 pub mod render;
 
 pub use decode::{DecodeError, GameTextDecoder, SjisTunnelDecoder};
-pub use render::{PlaneBuffers, PlaneInput, TextPlaneRenderer};
+pub use render::{MenuPlaneInput, PlaneBuffers, PlaneInput, TextPlaneRenderer};
