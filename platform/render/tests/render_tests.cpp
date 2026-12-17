@@ -1376,6 +1376,274 @@ void mask_presence_tests() {
         three(l,40,[](int){return std::vector<Byte>(3);});
     }
 }
+bool same_rect(const Rect& a,const Rect& b) {
+    return a.x==b.x && a.y==b.y && a.width==b.width && a.height==b.height;
+}
+std::shared_ptr<MessagePlane> gpu_test_plane(int width,int height) {
+    auto plane=std::make_shared<MessagePlane>();
+    plane->width=static_cast<unsigned>(width);
+    plane->height=static_cast<unsigned>(height);
+    plane->stride=static_cast<std::size_t>(width)*4U;
+    plane->rgba.assign(static_cast<std::size_t>(width)*height*4U,0);
+    return plane;
+}
+std::vector<GpuLayerOp> gpu_scene_ops(Layers& layers) {
+    const auto view=layers.prepare_gpu_story();
+    require(view.eligible && view.scene_gpu);
+    std::vector<GpuLayerOp> ops;
+    if (view.scene_op_count) ops.assign(view.scene_ops,view.scene_ops+view.scene_op_count);
+    return ops;
+}
+Surface replay_gpu_scene(const std::vector<GpuLayerOp>& ops,int width,int height) {
+    Surface out{static_cast<unsigned>(width),static_cast<unsigned>(height),
+                std::vector<Byte>(static_cast<std::size_t>(width)*height*3U,0)};
+    for (const auto& op:ops) {
+        require(op.kind==GpuLayerOp::Picture && op.texture);
+        const std::array<int,3> add{static_cast<int>(op.add[0]),static_cast<int>(op.add[1]),static_cast<int>(op.add[2])};
+        effects::paint(out,*op.texture,op.source,op.destination,op.opacity,add,op.use_alpha);
+    }
+    return out;
+}
+void gpu_scene_effect_tests() {
+    // 52: generic picture with the CPU draw() prelude.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{1,2,8,6},{3,2,8,6});
+        require(layers.effect(4,52,{10}));
+        layers.advance(5);
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(ops[0].texture==tex && ops[0].texture_token!=0);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{2,2,8,6}));
+        require(ops[0].opacity==100);
+        require(ops[0].add==std::array<std::int32_t,3>{0,0,0});
+        require(ops[0].use_alpha && !ops[0].color_key && !ops[0].additive);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 52: an opaque slot disables alpha blending.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        Layer layer;
+        layer.texture=tex;
+        layer.source=layer.from=layer.to={0,0,8,6};
+        layer.parameters={10};
+        layer.effect=52;
+        layer.enabled=true;
+        layer.opaque=true;
+        require(layers.restore_layer(4,layer));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(!ops[0].use_alpha && ops[0].opacity==100);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 9: defaults (p1=50, p2=100, p8/p9=canvas size).
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,9,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{0,0,8,6}));
+        require(ops[0].opacity==100);
+        require(ops[0].add==std::array<std::int32_t,3>{0,0,0});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 9: p5 crop and p14 additive tint.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{2,1,4,4},{2,1,4,4});
+        require(layers.effect(4,9,{10,50,100,0,0,1,3,2,6,5,1,1,5,4,1,10,20,30,210,220,230,0,0}));
+        layers.advance(5);
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,1,4,3}));
+        require(same_rect(ops[0].destination,{2,2,4,3}));
+        require(ops[0].opacity==75);
+        require(ops[0].add==std::array<std::int32_t,3>{110,120,130});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 9: a fully clipped crop becomes a no-op like picture().
+    {
+        Layers layers(4,4);
+        const auto tex=pattern(4,4);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,9,{10,50,100,0,0,1,0,0,4,4,0,0,0}));
+        layers.set_message_plane(gpu_test_plane(4,4));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(4*4*3,0));
+    }
+    // 9: percent <= 0 is skipped and > 100 clamps to 100 (picture() rules).
+    for (const int from_percent : {0,-25}) {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,9,{10,50,from_percent}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
+    }
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,9,{10,150,150}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].opacity==100);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 65: defaults.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,65,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{0,0,8,6}));
+        require(ops[0].opacity==100);
+        require(ops[0].add==std::array<std::int32_t,3>{0,0,0});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 65: anchored scale, p9 opacity curve and p14 additive tint.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        layers.rectangle(4,{1,1,8,6},{1,1,8,6});
+        require(layers.effect(4,65,{10,1,2,200,100,50,50,0,0,1,20,100,0,0,1,10,20,30,210,220,230,0,0}));
+        layers.advance(5);
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{-1,0,10,5}));
+        require(ops[0].opacity==60);
+        require(ops[0].add==std::array<std::int32_t,3>{110,120,130});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 65: a zero height after scaling becomes a no-op like picture().
+    {
+        Layers layers(4,4);
+        const auto tex=pattern(4,4);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,65,{10,0,0,100,0}));
+        layers.set_message_plane(gpu_test_plane(4,4));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(4*4*3,0));
+    }
+    // 61: defaults.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,61,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{0,0,8,6}));
+        require(ops[0].opacity==100);
+        require(ops[0].add==std::array<std::int32_t,3>{0,0,0});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 61: all three movement_offset types at progress 750 (offsets 6/7/5).
+    for (const auto& [type,expected_x] : std::array<std::pair<int,int>,3>{{{0,6},{1,7},{2,5}}}) {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,61,{20,type,1,1,20,0,0,0,0,8,0}));
+        layers.advance(15);
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{expected_x,0,8,6}));
+        require(ops[0].opacity==100);
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 61: p2 disables alpha blending.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,61,{20,0,0}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && !ops[0].use_alpha && ops[0].opacity==100);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // 61: scaling with p31..p36 additive tint.
+    {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        std::vector<std::int32_t> parameters(37,0);
+        parameters[0]=20;
+        parameters[2]=1;
+        parameters[3]=1; parameters[4]=20;
+        parameters[11]=100; parameters[12]=50;
+        parameters[13]=1; parameters[14]=20;
+        parameters[19]=1; parameters[20]=20;
+        parameters[23]=200; parameters[24]=100; parameters[25]=50; parameters[26]=50;
+        parameters[27]=1; parameters[28]=20;
+        parameters[31]=10; parameters[32]=20; parameters[33]=30;
+        parameters[34]=210; parameters[35]=220; parameters[36]=230;
+        require(layers.effect(4,61,parameters));
+        layers.advance(10);
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()==1 && ops[0].kind==GpuLayerOp::Picture);
+        require(same_rect(ops[0].source,{0,0,8,6}));
+        require(same_rect(ops[0].destination,{-1,1,10,5}));
+        require(ops[0].opacity==75);
+        require(ops[0].add==std::array<std::int32_t,3>{110,120,130});
+        require(ops[0].use_alpha);
+        require(replay_gpu_scene(ops,8,6).rgb==layers.scene_surface().rgb);
+    }
+    // Missing textures emit no op while the scene remains GPU-eligible.
+    for (const int effect : {52,9,65,61}) {
+        Layers layers(8,6);
+        require(layers.effect(4,effect,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.empty());
+        require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
+    }
+    // effects::known families still fall back to the CPU scene path.
+    for (const int effect : {77,125,126}) {
+        Layers layers(8,6);
+        const auto tex=pattern(8,6);
+        layers.bind(4,tex,false);
+        require(layers.effect(4,effect,{}));
+        layers.set_message_plane(gpu_test_plane(8,6));
+        const auto view=layers.prepare_gpu_story();
+        require(view.eligible && !view.scene_gpu && !view.scene_ops && view.scene_op_count==0);
+    }
+}
 }
 int main() {
     picture_style_tests();
@@ -1558,7 +1826,7 @@ int main() {
         require(layers.surface().rgb==std::vector<Byte>({0,64,0}));
     }
     screen_effects();character_colors();movement_effects();composition_effects();blur_effects();easing_tests();mask_presence_tests();rain4_tests();rain2_tests();suna_tests();firefly_tests();chara_noise_tests();rain_tests();old_firefly_tests();chara_ghost_tests();zoom_tests();mask_appear_tests();zantetsu_tests();water_tests();kagerou_tests();raster_tests();old_film_tests();old_lamp_tests();mask_wipe_tests();perspective_tests();shard_tests();
-    screen_layer_over_messages(16);screen_layer_over_messages(32);native_background_slots();wipe_tests();
+    screen_layer_over_messages(16);screen_layer_over_messages(32);native_background_slots();wipe_tests();gpu_scene_effect_tests();
     {
         // Resuming the script must keep a displayed decorated endpoint
         // available until the next frame is drawn.

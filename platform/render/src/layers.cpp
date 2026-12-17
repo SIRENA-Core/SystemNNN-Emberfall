@@ -892,7 +892,8 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
         case 8:
         case 10:
         case 11:
-        case 17: {
+        case 17:
+        case 52: {
             if (l.effect==10 || l.effect==11 || l.effect==17) {
                 if (l.texture) {
                     Rect src=l.source;
@@ -927,6 +928,78 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
             bool use_alpha=l.effect!=0 || !background;
             if (l.effect==8) opacity=arg(l,1,50);
             if (!emit_picture(l,dst,src,opacity,Color{},use_alpha && !l.opaque)) return false;
+            break;
+        }
+        case 9:
+        case 61:
+        case 65: {
+            // Mirror draw()'s basic picture prelude before the per-effect
+            // transforms so the GPU path matches the CPU picture() call.
+            if (!l.texture) break;
+            const auto& tex=*l.texture;
+            const int duration=duration_of(l);
+            Rect dst=effects::destination(l);
+            Rect src=l.source;
+            src.width=std::min(src.width,dst.width);
+            src.height=std::min(src.height,dst.height);
+            dst.width=src.width; dst.height=src.height;
+            int opacity=100;
+            bool use_alpha=l.effect!=0 || !background;
+            Color add{};
+            if (l.effect==9) {
+                const double f=curve(l.count,duration,arg(l,3),arg(l,4));
+                opacity=mix(arg(l,2,100),arg(l,1,50),f);
+                if (arg(l,5)) {
+                    const int x=mix(arg(l,10,arg(l,6)),arg(l,6),f);
+                    const int y=mix(arg(l,11,arg(l,7)),arg(l,7),f);
+                    const int w=mix(arg(l,12,arg(l,8,canvas_w)),arg(l,8,canvas_w),f);
+                    const int h=mix(arg(l,13,arg(l,9,canvas_h)),arg(l,9,canvas_h),f);
+                    const int left=std::max(dst.x,x),top=std::max(dst.y,y);
+                    const int cropped_width=std::min(dst.x+dst.width,x+w)-left;
+                    const int cropped_height=std::min(dst.y+dst.height,y+h)-top;
+                    src.x+=left-dst.x; src.y+=top-dst.y;
+                    dst.x=left; dst.y=top;
+                    dst.width=src.width=cropped_width;
+                    dst.height=src.height=cropped_height;
+                }
+                if (arg(l,14)) {
+                    const double t=curve(l.count,duration,arg(l,21),arg(l,22));
+                    for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,18+j,arg(l,15+j)),arg(l,15+j),t);
+                }
+            } else if (l.effect==65) {
+                const double f=curve(l.count,duration,arg(l,7),arg(l,8));
+                const int ex=arg(l,3,100),ey=arg(l,4,ex);
+                const double sx=mix(arg(l,5,ex),ex,f)/100.0;
+                const double sy=mix(arg(l,6,ey),ey,f)/100.0;
+                if (arg(l,9))
+                    opacity=mix(arg(l,11,100),arg(l,10,100),curve(l.count,duration,arg(l,12),arg(l,13)));
+                src={0,0,tex.canvas_width,tex.canvas_height};
+                dst.width=src.width; dst.height=src.height;
+                scale_about(dst,sx,sy,src.width*0.5+arg(l,1),src.height*0.5+arg(l,2),
+                            dst.x+0.5*canvas_w,dst.y+0.5*canvas_h);
+                if (arg(l,14)) {
+                    const double t=curve(l.count,duration,arg(l,21),arg(l,22));
+                    for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,18+j,arg(l,15+j)),arg(l,15+j),t);
+                }
+            } else {
+                const int progress=extent(1000*phase(l,arg(l,3,1),arg(l,4,duration),arg(l,5),arg(l,6)));
+                dst.x+=movement_offset(arg(l,7),arg(l,9),progress,arg(l,1));
+                dst.y+=movement_offset(arg(l,8),arg(l,10),progress,arg(l,1));
+                opacity=mix(arg(l,12,arg(l,11,100)),arg(l,11,100),
+                    phase(l,arg(l,13,arg(l,3,1)),arg(l,14,arg(l,4,duration)),arg(l,15,arg(l,5)),arg(l,16,arg(l,6))));
+                const double z=phase(l,arg(l,19,arg(l,3,1)),arg(l,20,arg(l,4,duration)),arg(l,21,arg(l,5)),arg(l,22,arg(l,6)));
+                const int ex=arg(l,23,100),ey=arg(l,24,100);
+                const double sx=mix(arg(l,25,ex),ex,z)/100.0;
+                const double sy=mix(arg(l,26,ey),ey,z)/100.0;
+                src={0,0,tex.canvas_width,tex.canvas_height};
+                dst.width=src.width; dst.height=src.height;
+                scale_about(dst,sx,sy,src.width*0.5,src.height*0.5,
+                            dst.x+src.width*0.5,dst.y+src.height*0.5);
+                use_alpha=arg(l,2,1)!=0;
+                const double c=phase(l,arg(l,27,arg(l,3,1)),arg(l,28,arg(l,4,duration)),arg(l,29,arg(l,5)),arg(l,30,arg(l,6)));
+                for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,34+j,arg(l,31+j)),arg(l,31+j),c);
+            }
+            if (!emit_picture(l,dst,src,opacity,add,use_alpha&&!l.opaque)) return false;
             break;
         }
         case 99: {
