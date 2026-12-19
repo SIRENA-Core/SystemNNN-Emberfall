@@ -2,7 +2,7 @@
 
 当前源码版本为 **0.9.1（versionCode 89）**，要求 Android 8.0 及以上、ARM64。独立安装包的默认构建路径为 `build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk`。
 
-当前 Android 原生库 `libsystemnnn.so` 可由 Rust cdylib 产出（`--native rust` 构建 `...-rust-arm64.apk`）：JNI 符号表与 Java 声明保持不变，wgpu 负责呈现及图层/消息平面合成，能力不足或初始化失败时自动回退软件渲染路径。构建依赖与 macOS/Linux 原生命令见 [BUILDING.md](BUILDING.md)；Rust 第三方依赖许可见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 与 APK 内 `assets/licenses/rust-licenses.txt`。
+默认构建使用 C++。在 Linux 或 macOS 上加 `--native rust` 可构建 GPU 版，输出 `...-rust-arm64.apk`。C++ 继续执行脚本和动画，Java 绘制文字，wgpu 负责合成和呈现。设备能力不足或初始化失败时自动回退到软件渲染。参见[构建说明](BUILDING.md)和[第三方许可](../../THIRD_PARTY_NOTICES.md)。
 
 已识别的旧流程图和日期／地图／结算玩法通过各自的数据契约接入，使用游戏原素材。识别依据为命令、配置、变量和资源组合，不依赖游戏名；这不表示自动支持任意私有玩法。EXT 编号和长度沿用游戏配置与解析缓存。
 
@@ -120,22 +120,24 @@ Android 10 如果限制直接读取或写入所选目录，可使用「复制到
 
 首次打开原游戏目录时，播放器可复制本应用旧私有目录中的全局进度、鉴赏和流程图检查点。已有目标文件优先。迁移中断会在再次打开时继续处理。Android 设置偏好由各应用自己的 SharedPreferences 保存。
 
-已读、鉴赏解锁和系统变量直接读写游戏 `sav` 下对应的 `sysfile.sav`、`sysfile2.sav` 或 `sysfile3.sav`。试玩版使用相应的 `tsysfile` 文件名。优先按原版模板或现有档选择格式。旧变量表覆盖 Var[200–299]，扩展变量表覆盖 Var[200–1199]。启用原版结果表的游戏同时使用 `result.sav`。PC 档里的设置及其他未修改的区块原样保留。
+已读、鉴赏解锁和系统变量直接读写游戏 `sav` 下对应的 `sysfile.sav`、`sysfile2.sav` 或 `sysfile3.sav`。试玩版使用相应的 `tsysfile` 文件名。播放器优先使用 `emberfall-system.cfg` 中的版号。首次生成或手动重建配置时，依次检查已启用的 EXE 解析器结果、有效的 `.org` 模板和游戏文件。旧变量表覆盖 Var[200–299]，扩展变量表覆盖 Var[200–1199]。启用原版结果表的游戏同时使用 `result.sav`。PC 档里的设置及其他未修改的区块原样保留。
 
 已有有效 PC 全局档时，共用字段以它为准。没有 PC 全局档时，可从 `emberfall.read`、`emberfall.read.ext` 和 `emberfall.gallery` 带入旧手机进度。PC 档损坏或格式未知时保留原文件。原来的手机进度文件仍用于兼容和保存 PC 全局档未覆盖的记录。流程图节点档存于 `sav/emberfall.chart/`，也可读取安装目录中的原版 `sav/chartN/slotM.dat`。
 
-剧情槽位支持已接入布局的对话、选项和脚本地点场景。PC 与 Android 使用相同的游戏和脚本版本时，可以交换这些槽位文件和对应的全局档。游戏额外定义的私有剧情块按实际布局支持。
+剧情槽位支持已接入布局的对话、选项和脚本地点场景。PC 与 Android 使用相同的游戏和脚本版本时，可以交换这些槽位文件和对应的全局档。换设备前请先退出游戏，备份并复制整个 `sav` 目录。只复制剧情槽可能丢失周目解锁或流程图进度。游戏额外定义的私有剧情块按实际布局支持。
 
-快存提示和手动存档音效在写盘前触发。槽位摘要和缩略图在进入游戏时预载，保存后更新对应槽位。实际读档时校验完整文件。
+手动存档音效在写盘前播放，快存提示在槽位写入成功后显示。槽位摘要和缩略图在进入游戏时预载，保存后更新对应槽位。实际读档时校验完整文件。
 
 历史记录由剧情会话保留最近 100 条，按 `backlog` 的位置、行数和字号绘制。支持原版箭头和触屏滑动，带语音图标的条目可重播。回看、系统菜单及快捷设置和存读档入口暂停剧情音效与语音，返回时重启场景的循环音轨。选择支写入选项标题、选项与确认颜色。跳回权限由 `JumpFlag` 和 `enableAppendJump` 控制。
 
 ## 验收范围与构建
 
-0.6.3 按用户要求仅做构建、签名和 APK 校验，未做新的模拟器或手机回归。
+0.9.1（89）在 MuMu Android 15 上用插件运行了 [11 套安装的 510 项路线检查](../../README.md#移植测试游戏)。快进时核对脚本出口、选择和进度标记，遇到影片请求时记录请求并跳过播放。另用播放器逐套读入结局附近的存档，确认对白完整显示、脚本退出和返回标题。重新读取 7 份 V1、1 份 V2 和 3 份 V3 全局档后，抽查的 52 句对白均保留已读标记。本轮未评估真机帧率与功耗。
+
+0.6.3 仅做构建、签名和 APK 校验，未做新的模拟器或手机回归。
 
 0.6.2 在 API 30 ARM64 转译模拟器上验证《獄淫の尖塔》《劣等》和《死终Ω神盾》简繁版的自动播放时间与对话框透明度滑块，覆盖拖动、即时预览、保存和返回剧情后重新打开设置。更早的模拟器验收覆盖《死终Ω神盾》简体版和《鏖殺ノ乙女》的设置、标题读档与影片鉴赏入口，以及《獄淫の尖塔》和《劣等》的 800×600 设置、剧情与手动存读档。实际覆盖以这些样本和场景为限。
 
 在 Windows 的仓库根目录运行 `python platform/android/build_player.py` 重建 APK。默认文件名取自 Android manifest 的版本号。本地调试签名密钥保存在 `%LOCALAPPDATA%/CodexTools/SystemNNN-M/debug-signing/emberfall-debug.p12`。 [构建依赖与环境变量](BUILDING.md)
 
-播放器动态链接 FFmpeg 8.1.3，启用 ASF、MPEG 节目流、WMV3、VC-1、WMA、MP43、MPEG-1/2 视频和 MP2。APK 内附许可与构建选项。 [FFmpeg 8.1.3 源码](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n8.1.3) · [第三方声明](../../THIRD_PARTY_NOTICES.md)
+播放器默认动态链接 FFmpeg 8.1.3。使用 `--movie-codec-linkage static` 可将它静态链接到 `libsystemnnn.so`。支持 ASF、MPEG 节目流、WMV3、VC-1、WMA、MP43、MPEG-1/2 视频和 MP2。APK 内附许可与构建选项。[FFmpeg 8.1.3 源码](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n8.1.3) · [第三方声明](../../THIRD_PARTY_NOTICES.md)

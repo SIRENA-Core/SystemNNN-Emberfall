@@ -1,5 +1,7 @@
 # SystemNNN-Emberfall · Tyranor-Next 接入
 
+如果只想从 TYN 游戏库启动已安装的 APK，请参阅[第三方模块使用说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/platform/android/README.md)。下面的步骤供需要将引擎内置到宿主的维护者使用。
+
 Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运行库从对应版本的已签名 Emberfall ARM64 APK 提取，播放器沿用原 Java 包名和 JNI 入口。运行需要 Android 8.0 及以上、ARM64，以及已解压到宿主可读路径的游戏目录。
 
 ## 包内文件
@@ -7,7 +9,7 @@ Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运�
 - `overlay/engine/` 放入 TYN 的 `:engine` 模块。两种接入包都含播放器 Java、`SystemNnnHost` 和许可资产。`split-so` 含 `libsystemnnn.so` 与五个 FFmpeg 共享库。`single-so` 将同一套 FFmpeg 功能静态链接到唯一的 `libsystemnnn.so`。宿主选用其中一套。
 - `integration/` 包含 Manifest 片段、R8 规则、Gradle 与游戏库接入示例。按说明合并到宿主现有文件。[宿主接入示例](integration/host-hooks.md)
 - `source/` 是 Emberfall 可公开的构建源码范围。包含核心、渲染、音频、JNI、独立播放器和构建脚本，也包含 Rust 工作区（`Cargo.toml`、`Cargo.lock`、`crates/`、`.cargo/`、`rust-toolchain.toml`、`deny.toml`）与 `docs/` 方案/阶段记录。
-- `third_party/ffmpeg/` 提供 APK 对应的 FFmpeg 8.1.3 源码压缩包和构建脚本。[第三方许可与源码说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
+- `third_party/ffmpeg/` 提供 APK 对应的 FFmpeg 8.1.3 源码压缩包和构建脚本。[第三方许可与源码说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
 
 ## 启动与存档
 
@@ -46,7 +48,7 @@ python3 platform/android/build_player.py --native rust --movie-codec-linkage sta
 python3 platform/android/package_tyn.py --layout single --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-single-arm64.apk
 ```
 
-导出包用于核对 JNI 和依赖。更新已接入的 TYN 时保留宿主的启动、存档和运行库加载逻辑，按宿主规范登记可公开复建的源码版本和运行库校验值。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
+导出包用于核对 JNI 和依赖。更新已接入的 TYN 时保留宿主的启动、存档和运行库加载逻辑，按宿主规范登记可公开复建的源码版本和运行库校验值。[Android 构建说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
 
 Rust 依赖许可清单由 `platform/android/gen_rust_licenses.py` 依据 `Cargo.lock`/`cargo metadata` 与本地 cargo registry 源生成，构建时自动写入 APK 的 `assets/licenses/rust-licenses.txt`。需要单独再生成时：
 
@@ -70,4 +72,4 @@ cmake -S platform/android/player -B "$relink_dir/player" \
 cmake --build "$relink_dir/player" --parallel 6 --target systemnnn
 ```
 
-用 `$relink_dir/player/libsystemnnn.so` 替换宿主接入目录中的单库，再由宿主构建。FFmpeg 许可证随包附在 `overlay/engine/src/main/assets/licenses/systemnnn/ffmpeg-lgpl-2.1.txt`。 [第三方声明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
+用 `$relink_dir/player/libsystemnnn.so` 替换宿主接入目录中的单库，再由宿主构建。FFmpeg 许可证随包附在 `overlay/engine/src/main/assets/licenses/systemnnn/ffmpeg-lgpl-2.1.txt`。 [第三方声明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
