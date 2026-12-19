@@ -41,6 +41,7 @@ use raw_window_handle::{
 
 use crate::compose;
 use crate::layer_compose::{EfRenderLayerOp, LayerComposeState};
+use crate::plane_cache::{PlaneCache, PlaneUpdate};
 use crate::surface_policy::SurfacePolicy;
 use crate::{rgb8_to_rgba8, MAX_FRAME_DIMENSION};
 
@@ -140,33 +141,9 @@ struct SourceTexture {
     bind_group: wgpu::BindGroup,
 }
 
-/// Cached message / floating plane textures keyed by revision and geometry.
-enum PlaneImageView {
-    Owned {
-        #[allow(dead_code)]
-        texture: wgpu::Texture,
-        view: wgpu::TextureView,
-    },
-    Dummy,
-}
-
-impl PlaneImageView {
-    fn view<'a>(&'a self, dummy: &'a wgpu::TextureView) -> &'a wgpu::TextureView {
-        match self {
-            Self::Owned { view, .. } => view,
-            Self::Dummy => dummy,
-        }
-    }
-}
-
-struct PlaneCache {
-    width: u32,
-    height: u32,
-    revision: u64,
-    has_plane: bool,
-    has_floating: bool,
-    plane: PlaneImageView,
-    floating: PlaneImageView,
+struct PlaneImage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 /// Offscreen clean frame of the story path (`scene ⊕ plane`).
@@ -197,7 +174,7 @@ struct WindowSurface {
     dummy_texture: wgpu::Texture,
     dummy_view: wgpu::TextureView,
     clean: Option<CleanTarget>,
-    plane: Option<PlaneCache>,
+    plane: PlaneCache<PlaneImage>,
     /// Phase 4: GPU layer op pipelines + cached picture textures + ping-pong
     /// scene targets.
     layer: LayerComposeState,
@@ -336,13 +313,10 @@ impl Presenter {
                     true
                 }
                 Err(error) => {
-                    self.policy.disabled = true;
-                    android_log::write(
-                        LOG_ERROR,
-                        &format!(
-                            "init failed; GPU presenter disabled, software path remains active: {error}"
-                        ),
-                    );
+                    // Adapter selection also depends on this window and its
+                    // dimensions. Give a replacement Surface a fresh attempt.
+                    self.policy.use_software(window_addr);
+                    self.stats.record_failure(&format!("window GPU initialization failed: {error}"));
                     false
                 }
             }
@@ -1270,7 +1244,7 @@ fn build_window_surface(
         dummy_texture,
         dummy_view,
         clean: None,
-        plane: None,
+        plane: PlaneCache::new(),
         layer,
         clean_valid: false,
     })
@@ -1680,6 +1654,7 @@ impl WindowSurface {
         )?;
         queue.submit(Some(encoder.finish()));
         queue.present(frame);
+        self.plane.commit(plane_revision);
         self.clean_valid = true;
         Ok(outcome)
     }
@@ -1733,6 +1708,7 @@ impl WindowSurface {
         )?;
         queue.submit(Some(encoder.finish()));
         queue.present(frame);
+        self.plane.commit(plane_revision);
         self.clean_valid = true;
         Ok(StoryOpsOutcome {
             story: outcome,
@@ -1815,7 +1791,7 @@ fn finish_story_present(
     clean_params: &wgpu::Buffer,
     display_params: &wgpu::Buffer,
     dummy: &wgpu::TextureView,
-    plane_cache: &mut Option<PlaneCache>,
+    plane_cache: &mut PlaneCache<PlaneImage>,
     clean: &mut Option<CleanTarget>,
     clean_valid: &mut bool,
     scene_view: &wgpu::TextureView,
@@ -1859,87 +1835,43 @@ fn finish_story_present(
         *clean_valid = false;
     }
 
-    // Message / floating plane cache keyed by revision, geometry and flags.
-    let has_floating = floating_rgba.is_some();
-    let mut plane_uploaded = false;
-    let mut plane_reused = false;
-    if has_plane || has_floating {
-        let cache_hit = match plane_cache.as_ref() {
-            Some(cache) => {
-                cache.width == width
-                    && cache.height == height
-                    && cache.revision == plane_revision
-                    && cache.has_plane == has_plane
-                    && cache.has_floating == has_floating
-            }
-            None => false,
-        };
-        if cache_hit {
-            plane_reused = true;
-        } else {
-            let plane = if has_plane {
-                let data =
-                    plane_rgba.ok_or_else(|| "missing message plane pixels".to_string())?;
-                let texture = create_rgba_texture(
-                    device,
-                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    width,
-                    height,
-                    "emberfall-plane-texture",
-                    wgpu::TextureFormat::Rgba8Unorm,
-                );
-                upload_rgba8(queue, &texture, data, width, height);
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                PlaneImageView::Owned { texture, view }
-            } else {
-                PlaneImageView::Dummy
-            };
-            let floating = if has_floating {
-                let data =
-                    floating_rgba.ok_or_else(|| "missing floating plane pixels".to_string())?;
-                let texture = create_rgba_texture(
-                    device,
-                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    width,
-                    height,
-                    "emberfall-floating-texture",
-                    wgpu::TextureFormat::Rgba8Unorm,
-                );
-                upload_rgba8(queue, &texture, data, width, height);
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                PlaneImageView::Owned { texture, view }
-            } else {
-                PlaneImageView::Dummy
-            };
-            *plane_cache = Some(PlaneCache {
-                width,
-                height,
-                revision: plane_revision,
-                has_plane,
-                has_floating,
-                plane,
-                floating,
-            });
-            plane_uploaded = true;
-        }
-    } else if plane_cache.is_some() {
-        *plane_cache = None;
-    }
-
-    compose::write_compose_params(queue, clean_params, has_plane);
-    compose::write_compose_params(queue, display_params, has_floating);
-
     let clean_target = clean
         .as_ref()
         .ok_or_else(|| "missing clean target".to_string())?;
-    let plane_view = match plane_cache.as_ref() {
-        Some(cache) => cache.plane.view(dummy),
-        None => dummy,
+    let message = if has_plane {
+        Some(plane_rgba.ok_or_else(|| "missing message plane pixels".to_string())?)
+    } else {
+        None
     };
-    let floating_view = match plane_cache.as_ref() {
-        Some(cache) => cache.floating.view(dummy),
-        None => dummy,
-    };
+    let has_floating = floating_rgba.is_some();
+
+    // Acquire before overwriting a texture that might still hold a previous
+    // revision. Queue writes are ordered after prior draws on the same queue.
+    let frame = acquire_surface_frame(surface, config, device)?;
+    let update = plane_cache.prepare(
+        [width, height],
+        plane_revision,
+        [message, floating_rgba],
+        |index| {
+            let texture = create_rgba_texture(
+                device,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                width,
+                height,
+                ["emberfall-plane-texture", "emberfall-floating-texture"][index],
+                wgpu::TextureFormat::Rgba8Unorm,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            PlaneImage { texture, view }
+        },
+        |image, data| upload_rgba8(queue, &image.texture, data, width, height),
+    );
+    let [plane_view, floating_view] = plane_cache
+        .active()
+        .map(|image| image.map_or(dummy, |image| &image.view));
+
+    compose::write_compose_params(queue, clean_params, has_plane);
+    compose::write_compose_params(queue, display_params, has_floating);
     let clean_group = compose::create_compose_bind_group(
         device,
         compose_layout,
@@ -1955,7 +1887,6 @@ fn finish_story_present(
         display_params,
     );
 
-    let frame = acquire_surface_frame(surface, config, device)?;
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1985,8 +1916,8 @@ fn finish_story_present(
     }
     Ok((
         StoryOutcome {
-            plane_uploaded,
-            plane_reused,
+            plane_uploaded: update == PlaneUpdate::Uploaded,
+            plane_reused: update == PlaneUpdate::Reused,
         },
         frame,
     ))

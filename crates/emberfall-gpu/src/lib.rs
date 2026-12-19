@@ -63,6 +63,9 @@ pub fn link_anchor() {
 mod presenter;
 
 #[cfg(any(target_os = "android", test))]
+mod plane_cache;
+
+#[cfg(any(target_os = "android", test))]
 mod surface_policy;
 
 #[cfg(target_os = "android")]
