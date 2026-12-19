@@ -36,14 +36,15 @@ python3 platform/android/build_player.py
 # Rust 胶水层 + wgpu 呈现（cargo-ndk 产 libsystemnnn.so，输出 ...-rust-arm64.apk）
 python3 platform/android/build_player.py --native rust
 
-# 单库布局（FFmpeg 静态链接进 libsystemnnn.so，仅 C++ 基线；输出 ...-single-arm64.apk）
+# 单库布局，FFmpeg 静态链接进 libsystemnnn.so
 python3 platform/android/build_player.py --movie-codec-linkage static
+python3 platform/android/build_player.py --native rust --movie-codec-linkage static
 
 # 自定义 APK 输出路径
 python3 platform/android/build_player.py --native rust --output build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
 ```
 
-`--native rust` 当前只支持 shared FFmpeg 链接（静态归档链接留待后续阶段）。脚本对 Rust cdylib 执行 `llvm-objcopy --strip-unneeded`，APK 校验包含 `apksigner verify` 与 `zipalign -c -P 16 4`。
+`--native rust` 默认使用 FFmpeg 共享库。加上 `--movie-codec-linkage static` 生成 `...-rust-single-arm64.apk`，与分离版使用不同的原生构建目录。脚本对 Rust cdylib 执行 `llvm-objcopy --strip-unneeded`，APK 校验包含 `apksigner verify` 与 `zipalign -c -P 16 4`。
 
 ### Windows / WSL 构建
 

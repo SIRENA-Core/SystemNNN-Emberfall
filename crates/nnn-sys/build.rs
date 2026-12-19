@@ -22,6 +22,13 @@ const STATIC_LIBS: &[&str] = &[
     "nnn-script-core",
 ];
 
+const MOVIE_LIBS: &[&str] = &["avformat", "avcodec", "swscale", "swresample", "avutil"];
+
+struct MovieCodec {
+    root: PathBuf,
+    link_static: bool,
+}
+
 fn main() {
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
@@ -51,7 +58,7 @@ fn main() {
     cfg.out_dir(&out_dir);
     cfg.define("CMAKE_BUILD_TYPE", build_type);
 
-    let (ndk, android_platform, movie_codec_root) = if target.contains("android") {
+    let (ndk, android_platform, movie_codec) = if target.contains("android") {
         for var in [
             "ANDROID_NDK_HOME",
             "ANDROID_NDK_ROOT",
@@ -61,13 +68,13 @@ fn main() {
             "ANDROID_SDK_ROOT",
             "CARGO_NDK_PLATFORM",
             "EMBERFALL_MOVIE_CODEC_ROOT",
+            "EMBERFALL_MOVIE_CODEC_LINKAGE",
         ] {
             println!("cargo:rerun-if-env-changed={var}");
         }
-        let ndk = locate_ndk().expect(
-            "Android target requires the NDK (set ANDROID_NDK_HOME or ANDROID_HOME)",
-        );
-        let movie_codec_root = locate_movie_codec_root(&repo_root);
+        let ndk = locate_ndk()
+            .expect("Android target requires the NDK (set ANDROID_NDK_HOME or ANDROID_HOME)");
+        let codec = locate_movie_codec(&repo_root);
         let (abi, platform) = android_abi_and_platform(&target);
         cfg.define(
             "CMAKE_TOOLCHAIN_FILE",
@@ -78,8 +85,8 @@ fn main() {
         // Phase 2: build the legacy C++ JNI archive (internal `ef_legacy_*`
         // symbols) so the Rust cdylib can export all Java_* trampolines.
         cfg.define("EMBERFALL_ANDROID_LEGACY_JNI", "ON");
-        cfg.define("EMBERFALL_MOVIE_CODEC_ROOT", &movie_codec_root);
-        (Some(ndk), Some(platform), Some(movie_codec_root))
+        cfg.define("EMBERFALL_MOVIE_CODEC_ROOT", &codec.root);
+        (Some(ndk), Some(platform), Some(codec))
     } else {
         (None, None, None)
     };
@@ -89,7 +96,7 @@ fn main() {
     let lib_dir = out_dir.join("build").join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
 
-    if movie_codec_root.is_some() {
+    if movie_codec.is_some() {
         // The legacy C++ JNI archive defines the `ef_legacy_*` functions called
         // by the Rust `Java_*` trampolines and depends on emberfall-scene, so
         // it precedes STATIC_LIBS on the link line.
@@ -117,15 +124,20 @@ fn main() {
     require_archive(&lib_dir, "z");
     println!("cargo:rustc-link-lib=static=z");
 
-    if let Some(root) = &movie_codec_root {
-        // FFmpeg 8.1.3 shared libraries shipped next to libsystemnnn.so in the
-        // APK. Emitted after every static archive so --as-needed keeps them.
+    if let Some(codec) = &movie_codec {
+        // CMake builds the JNI archive only. The final Rust cdylib owns the
+        // FFmpeg linkage, after the JNI objects that reference the codecs.
         println!(
             "cargo:rustc-link-search=native={}",
-            root.join("lib").display()
+            codec.root.join("lib").display()
         );
-        for lib in ["avformat", "avcodec", "swscale", "swresample", "avutil"] {
-            println!("cargo:rustc-link-lib=dylib={lib}");
+        let kind = if codec.link_static { "static" } else { "dylib" };
+        for lib in MOVIE_LIBS {
+            println!("cargo:rustc-link-lib={kind}={lib}");
+        }
+        if codec.link_static {
+            // Match the C++ player's static FFmpeg dependencies (libm below).
+            println!("cargo:rustc-link-lib=atomic");
         }
     }
 
@@ -194,25 +206,37 @@ fn emit_rerun_if_changed(repo_root: &Path) {
     }
 }
 
-fn locate_movie_codec_root(repo_root: &Path) -> PathBuf {
+fn locate_movie_codec(repo_root: &Path) -> MovieCodec {
+    let link_static = match env::var("EMBERFALL_MOVIE_CODEC_LINKAGE").as_deref() {
+        Ok("static") => true,
+        Ok("shared") | Err(env::VarError::NotPresent) => false,
+        _ => panic!("EMBERFALL_MOVIE_CODEC_LINKAGE must be shared or static"),
+    };
+    let (version, suffix) = if link_static {
+        ("8.1.3-static", "a")
+    } else {
+        ("8.1.3", "so")
+    };
     let root = match env::var_os("EMBERFALL_MOVIE_CODEC_ROOT") {
         Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => repo_root.join("build/tyranor/movie-codec-arm64/8.1.3"),
+        _ => repo_root
+            .join("build/tyranor/movie-codec-arm64")
+            .join(version),
     };
-    let header = root.join("include/libavcodec/avcodec.h");
-    let library = root.join("lib/libavformat.so");
-    if !header.is_file() || !library.is_file() {
-        panic!(
-            "Android build requires the FFmpeg 8.1.3 arm64 shared libraries under {} \
-             (missing {} or {}). Run `python3 platform/android/build_player.py` first to \
-             prepare them, or set EMBERFALL_MOVIE_CODEC_ROOT to an FFmpeg root containing \
-             include/ and lib/.",
-            root.display(),
-            header.display(),
-            library.display(),
+    let check = |file: PathBuf| {
+        assert!(
+            file.is_file(),
+            "Missing FFmpeg input {}. Run platform/android/build_player.py with the requested \
+             linkage or set EMBERFALL_MOVIE_CODEC_ROOT to its matching prefix.",
+            file.display(),
         );
+        println!("cargo:rerun-if-changed={}", file.display());
+    };
+    check(root.join("include/libavcodec/avcodec.h"));
+    for lib in MOVIE_LIBS {
+        check(root.join(format!("lib/lib{lib}.{suffix}")));
     }
-    root
+    MovieCodec { root, link_static }
 }
 
 fn require_archive(lib_dir: &Path, name: &str) {

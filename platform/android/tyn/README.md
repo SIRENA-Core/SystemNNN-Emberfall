@@ -39,7 +39,14 @@ python3 platform/android/package_tyn.py --layout split --apk build/tyranor/Syste
 
 第一条命令从正式分离 APK 导出 `split-so`，第二条从 `*-single-arm64.apk` 导出 `single-so`；`--apk` 可直接指定某次签名的 Rust APK。每套都在 `build/tyranor/` 生成同名的 `SystemNNN-Emberfall-<版本>-<布局>-so-tyn-integration` 目录及 ZIP。导出会验证 APK 的签名和版本、编译 Java 副本并检查 JNI 符号。旧 APK 若未内嵌 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成后再打包。
 
-从随包源码重建时，将 `third_party/ffmpeg/ffmpeg-8.1.3-source.tar.gz` 复制到 `source/build/tyranor/`，再从 `source/` 运行 `python platform/android/build_player.py` 构建分离版。加上 `--movie-codec-linkage static` 构建单库版。分离版现可由 Rust 胶水层构建：`python3 platform/android/build_player.py --native rust`（需要 Rust 1.96.0、cargo-ndk 4.1.2 与 Android NDK r28，输出 `build/tyranor/SystemNNN-Emberfall-0.8.1-rust-arm64.apk`）。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
+从随包源码重建时，将 `third_party/ffmpeg/ffmpeg-8.1.3-source.tar.gz` 复制到 `source/build/tyranor/`，再从 `source/` 运行 `python platform/android/build_player.py` 构建分离版。加上 `--movie-codec-linkage static` 构建单库版。使用 Rust 和 wgpu 时需要 Rust 1.96.0、cargo-ndk 4.1.2 与 Android NDK r28。分离版和单库版均可加上 `--native rust`。
+
+```sh
+python3 platform/android/build_player.py --native rust --movie-codec-linkage static
+python3 platform/android/package_tyn.py --layout single --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-single-arm64.apk
+```
+
+导出包用于核对 JNI 和依赖。更新已接入的 TYN 时保留宿主的启动、存档和运行库加载逻辑，按宿主规范登记可公开复建的源码版本和运行库校验值。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
 
 Rust 依赖许可清单由 `platform/android/gen_rust_licenses.py` 依据 `Cargo.lock`/`cargo metadata` 与本地 cargo registry 源生成，构建时自动写入 APK 的 `assets/licenses/rust-licenses.txt`。需要单独再生成时：
 

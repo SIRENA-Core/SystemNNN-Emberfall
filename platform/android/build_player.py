@@ -94,8 +94,8 @@ def prepare_movie_codec(linkage, ndk, wsl=None):
         run(["bash", ANDROID / "build_movie_codec.sh", archive, ndk, codec, linkage])
     return codec
 
-def build_rust_native(native, sdk, ndk, codec):
-    """Build libsystemnnn.so from the Rust cdylib (Phase 2, `--native rust`)."""
+def build_rust_native(native, sdk, ndk, codec, linkage):
+    """Build the Rust cdylib using the same FFmpeg layout as the APK."""
     if WINDOWS:
         raise SystemExit("error: --native rust requires a non-Windows host (cargo-ndk)")
     cargo = os.getenv("CARGO") or shutil.which("cargo")
@@ -108,6 +108,7 @@ def build_rust_native(native, sdk, ndk, codec):
     env["ANDROID_NDK_ROOT"] = str(ndk)
     env["NDK_HOME"] = str(ndk)
     env["EMBERFALL_MOVIE_CODEC_ROOT"] = str(codec)
+    env["EMBERFALL_MOVIE_CODEC_LINKAGE"] = linkage
     probe = subprocess.run([str(cargo), "ndk", "--version"], capture_output=True, text=True)
     if probe.returncode != 0:
         raise SystemExit(
@@ -116,11 +117,26 @@ def build_rust_native(native, sdk, ndk, codec):
         )
     run([cargo, "ndk", "-t", "arm64-v8a", "-P", "26", "build", "--locked", "--release",
          "-p", "emberfall-android"], cwd=ROOT, env=env)
-    built = ROOT / "target/aarch64-linux-android/release/libsystemnnn.so"
+    target = env.get("CARGO_TARGET_DIR") or env.get("CARGO_BUILD_TARGET_DIR") or "target"
+    built = ROOT / target / "aarch64-linux-android/release/libsystemnnn.so"
     if not built.is_file():
         raise SystemExit(f"error: Rust cdylib not found at {built}")
     native.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(built, native / "libsystemnnn.so")
+
+def verify_rust_single_library(library, ndk):
+    """Reject an accidentally reused split build before packaging a single .so."""
+    tool = ndk_llvm_bin(ndk) / "llvm-readelf"
+    if not tool.is_file():
+        raise SystemExit(f"error: NDK llvm-readelf not found: {tool}")
+    dynamic = subprocess.check_output([tool, "--dynamic", library], text=True)
+    needed = re.findall(r"\(NEEDED\)[^\n]*\[([^\]]+)\]", dynamic)
+    if not needed:
+        raise SystemExit(f"error: no ELF runtime dependencies found for {library}")
+    split = {f"lib{name}" for name in MOVIE_CODEC_LIBS} | {"libc++_shared"}
+    unexpected = [name for name in needed if name.partition(".so")[0] in split]
+    if unexpected:
+        raise SystemExit(f"error: single-library Rust build requires extra libraries: {unexpected}")
 
 def version_numbers(name):
     return tuple(int(part) for part in re.findall(r"\d+", name))
@@ -340,8 +356,6 @@ def main():
     args = parser.parse_args()
     linkage = args.movie_codec_linkage
     native_mode = args.native
-    if native_mode == "rust" and linkage != "shared":
-        raise SystemExit("error: --native rust currently supports --movie-codec-linkage shared only")
     OUTPUT.mkdir(parents=True, exist_ok=True)
 
     local = None
@@ -377,8 +391,8 @@ def main():
     codec = prepare_movie_codec(linkage, ndk, wsl)
     print(f"native mode: {native_mode}", flush=True)
     if native_mode == "rust":
-        native = OUTPUT / "rust-arm64"
-        build_rust_native(native, sdk, ndk_path, codec)
+        native = OUTPUT / ("rust-arm64-static" if linkage == "static" else "rust-arm64")
+        build_rust_native(native, sdk, ndk_path, codec, linkage)
     else:
         native = OUTPUT / "native-arm64"
         if WINDOWS:
@@ -400,7 +414,7 @@ def main():
         local.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(prefix="player-", dir=local)
     else:
-        temp = tempfile.TemporaryDirectory(prefix="emberfall-player-")
+        temp = tempfile.TemporaryDirectory(prefix="emberfall-player-", dir=OUTPUT)
     with temp as tmp:
         stage = Path(tmp)
         packed_lib = native / "libsystemnnn-package.so"
@@ -413,6 +427,8 @@ def main():
             if not objcopy.is_file():
                 raise SystemExit(f"error: NDK llvm-objcopy not found: {objcopy}")
             run([objcopy, "--strip-unneeded", native / "libsystemnnn.so", packed_lib])
+            if native_mode == "rust" and linkage == "static":
+                verify_rust_single_library(packed_lib, ndk_path)
         shutil.copytree(PLAYER / "res", stage / "res")
         shutil.copyfile(manifest, stage / "AndroidManifest.xml")
         licenses = stage / "assets/licenses"
@@ -441,6 +457,8 @@ def main():
         linked = "statically linked into libsystemnnn.so" if linkage == "static" else "dynamically linked"
         relinking = ("Static relinking: https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/tyn/README.md\n"
                      if linkage == "static" else "")
+        if native_mode == "rust" and linkage == "static":
+            relinking += "Rebuild: python3 platform/android/build_player.py --native rust --movie-codec-linkage static\n"
         (licenses / "ffmpeg-source.txt").write_text(
             f"FFmpeg {MOVIE_CODEC_VERSION} (LGPL 2.1 or later) is {linked}.\n"
             f"Unmodified source: https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n{MOVIE_CODEC_VERSION}\n"
