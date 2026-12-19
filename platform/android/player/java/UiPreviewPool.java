@@ -81,6 +81,7 @@ final class UiPreviewPool {
     }
 
     private final RuntimeHandle runtime;
+    int fpsLimit(){return runtime.fpsLimit;}
     private final byte[] root;
     private final HandlerThread worker=new HandlerThread("SystemNNN-Menu");
     final Handler tasks;

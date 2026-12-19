@@ -10,11 +10,12 @@ import java.nio.charset.StandardCharsets;
 final class TynModuleSettings {
     private static final int MAX_PAYLOAD_BYTES=48*1024;
     final boolean fullscreen,analyzeExecutable,debugMode;
-    final int readingSize;
+    final int readingSize,fpsLimit;
 
-    private TynModuleSettings(boolean fullscreen,int readingSize,boolean analyzeExecutable,boolean debugMode){
+    private TynModuleSettings(boolean fullscreen,int readingSize,int fpsLimit,boolean analyzeExecutable,boolean debugMode){
         this.fullscreen=fullscreen;
         this.readingSize=readingSize;
+        this.fpsLimit=fpsLimit;
         this.analyzeExecutable=analyzeExecutable;
         this.debugMode=debugMode;
     }
@@ -44,13 +45,15 @@ final class TynModuleSettings {
 
     private static TynModuleSettings readValues(JsonReader in)throws IOException{
         boolean fullscreen=true,analyze=true,debug=false;
-        int reading=PlayerSettings.DEFAULT_READING_SIZE;
+        int reading=PlayerSettings.DEFAULT_READING_SIZE,fpsLimit=0;
         in.beginObject();
         while(in.hasNext()){
             String key=in.nextName();
             if(key.equals("readingSize")&&in.peek()==JsonToken.STRING){
                 String value=in.nextString();
                 for(int size:PlayerSettings.READING_SIZES)if(Integer.toString(size).equals(value))reading=size;
+            }else if(key.equals("fpsLimit")&&in.peek()==JsonToken.STRING){
+                fpsLimit=FrameRateLimit.parse(in.nextString());
             }else if(in.peek()==JsonToken.BOOLEAN){
                 boolean value=in.nextBoolean();
                 switch(key){
@@ -61,6 +64,6 @@ final class TynModuleSettings {
             }else in.skipValue();
         }
         in.endObject();
-        return new TynModuleSettings(fullscreen,reading,analyze,debug);
+        return new TynModuleSettings(fullscreen,reading,fpsLimit,analyze,debug);
     }
 }

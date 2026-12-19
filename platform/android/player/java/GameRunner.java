@@ -207,6 +207,8 @@ final class GameRunner {
     private final Listener ui;
     private final boolean debugMode;
     private final TynModuleSettings moduleSettings;
+    private final int fpsLimit;
+    private final FrameRateLimit presentation;
     private final Context context;
     private final SharedPreferences preferences,userPreferences;
     private final int rate=DeviceAudio.rate();
@@ -341,12 +343,12 @@ final class GameRunner {
             systemMenuModes=NativeGame.systemMenuModes(handle,uiAssets.systemExtensionModes);
     }
     private void commitRuntime(long candidate){
-        if(runtime==null)runtime=new RuntimeHandle(root,NativeGame.retainContext(candidate));else runtime.commit(candidate);
+        if(runtime==null)runtime=new RuntimeHandle(root,NativeGame.retainContext(candidate),fpsLimit);else runtime.commit(candidate);
         if(uiAssets!=null)uiAssets.runtime=runtime;
     }
 
     GameRunner(Context context,File folder,File legacySource,GameSavePaths paths,File legacyFiles,SharedPreferences preferences,
-               SharedPreferences userPreferences,PlayerSettings initial,TynModuleSettings moduleSettings,boolean debugMode,Listener listener) {
+               SharedPreferences userPreferences,PlayerSettings initial,TynModuleSettings moduleSettings,int fpsLimit,boolean debugMode,Listener listener) {
         this.context=context;
         this.moduleSettings=moduleSettings;
         this.debugMode=debugMode;
@@ -359,6 +361,8 @@ final class GameRunner {
         progressStore=new GameProgress(readFile);
         previousProgress=PROGRESS_HANDOFFS.get(readFile);
         worker.start();tasks=new Handler(worker.getLooper());
+        this.fpsLimit=fpsLimit;
+        presentation=fpsLimit==0?null:new FrameRateLimit(fpsLimit,tasks,this::presentScheduled);
         tasks.post(() -> {
             try{initialize();}catch(Exception|LinkageError e){broken(e);}
         });
@@ -1064,7 +1068,35 @@ final class GameRunner {
             NativeGame.bindSurface(handle,surfaceBinding);
             boundSurfaceGeneration=surfaceBinding==0?0:surfaceGeneration;
         }
-        NativeGame.presentSurface(handle);
+        if(presentation==null)NativeGame.presentSurface(handle);
+        else{
+            presentation.reset();
+            NativeGame.deferTickPresentation(handle,true);
+            long posted=NativeGame.presentScheduledFrame(handle);
+            if(posted>0)presentation.submitted(posted);
+        }
+    }
+    private boolean presentScheduled(){
+        if(closing||!foreground||!playing()||quickLoadFramePending||boundSurfaceGeneration!=surfaceGeneration)return false;
+        try{
+            if(NativeGame.presentScheduledFrame(handle)<=0)return false;
+            // A native panel can return to the script only after its last frame.
+            if(meta[0]==NativeGame.NATIVE_PANEL)NativeGame.frameInfo(handle,meta);
+            return true;
+        }
+        catch(RuntimeException|LinkageError e){broken(e);return false;}
+    }
+    private void requestPresentation(){
+        if(presentation==null)NativeGame.presentSurface(handle);
+        else presentation.request();
+    }
+    // Explicit redraws must return this frame's submission timestamp to the
+    // quick-load and dialogue gates. Cancel any older queued repaint.
+    private long presentRequiredFrame(){
+        if(presentation!=null)presentation.reset();
+        long posted=NativeGame.presentStoryFrame(handle);
+        if(presentation!=null&&posted>0)presentation.submitted(posted);
+        return posted;
     }
     boolean acceptsNotice(long generation,long binding){
         return !closing&&foreground&&generation==sessionGeneration&&binding!=0&&binding==surfaceGeneration&&surfaceBinding!=0;
@@ -1087,7 +1119,7 @@ final class GameRunner {
                 !foreground||closing||onTitle||menuOpen||quickLoadFramePending||!playing())return;
             // Repaint without executing script, consuming time or forcing
             // another upload if the tick already submitted this revision.
-            try{NativeGame.presentSurface(handle);}
+            try{requestPresentation();}
             catch(RuntimeException e){broken(e);}
         });
     }
@@ -1140,6 +1172,7 @@ final class GameRunner {
         }
         postProgressFlush(()->{
             active=false;
+            if(presentation!=null)presentation.reset();
             tasks.removeCallbacks(debugTicker);
             resetManualAdvance();
             tasks.removeCallbacks(continueMovie);
@@ -1341,7 +1374,7 @@ final class GameRunner {
                 if(presented!=null&&presented.length==6&&DialogueLayout.completeDialogue(presented,current.planeKey)){
                     // Legacy keys have no timestamp. Submit once on demand
                     // and verify the frame actually queued on this Surface.
-                    try{stamp=NativeGame.presentStoryFrame(handle);}
+                    try{stamp=presentRequiredFrame();}
                     catch(RuntimeException e){broken(e);return false;}
                     if(stamp<=0)return false;
                     presented=NativeGame.presentedPlaneKey(handle);
@@ -1357,7 +1390,7 @@ final class GameRunner {
             }else{
                 long previous=textureTimestamp;
                 try{
-                    long posted=NativeGame.presentStoryFrame(handle);
+                    long posted=presentRequiredFrame();
                     if(posted>0&&DialogueLayout.completeDialogue(NativeGame.presentedPlaneKey(handle),current.planeKey))
                         manualAdvance.redrawn(posted,previous);
                 }catch(RuntimeException e){broken(e);}
@@ -1792,6 +1825,7 @@ final class GameRunner {
             // continuation without adding a second input or advancing time.
             boolean needsClock=meta[NativeGame.CLOCK_DATE]==0;
             NativeGame.tickStory(handle,0,x,y,false,0,meta,null);
+            if(presentation!=null)presentation.request();
             if(meta[NativeGame.TICK_EXECUTED]==0){
                 moviePlaying=true;startFrameClock();
                 waitAfterMovie(Math.max(1,meta[5]),this::resumeStoryAfterMovie);
@@ -2216,7 +2250,7 @@ final class GameRunner {
             // The restored choice timer and text reveal begin once a complete frame is queued.
             try{
                 long binding=boundSurfaceGeneration;
-                long submittedAt=NativeGame.presentStoryFrame(handle);
+                long submittedAt=presentRequiredFrame();
                 if(submittedAt>0&&binding!=0&&binding==surfaceGeneration){
                     quickLoadFramePending=false;
                     startFrameClock();
@@ -2257,6 +2291,7 @@ final class GameRunner {
                 advanceStartup(null);
                 return;
             }
+            if(presentation!=null)presentation.request();
             if(nextPeriod!=period){meta[5]=nextPeriod;deadline=nowTick+nextPeriod;}
         }else if(!menuOpen&&!choiceClicking&&meta[0]!=NativeGame.MODAL&&
                 (!onTitle||!titleBackgroundHeld&&!titleRestartPending)){
@@ -2268,7 +2303,7 @@ final class GameRunner {
                 if(elapsed>0)checkTitleRestart();
             }
         }else if(!onTitle&&(choiceClicking||menuOpen&&meta[0]!=NativeGame.MODAL)){
-            NativeGame.presentSurface(handle);
+            requestPresentation();
         }
         if(isMusicGallery()&&galleryMusicPlaying&&!galleryMusicPaused&&gallerySpectrum!=null){
             if(NativeGame.musicWave(handle,gallerySpectrum.wave))ui.spectrum(gallerySpectrum.levels());
@@ -2300,6 +2335,7 @@ final class GameRunner {
             else{
                 NativeGame.tickStory(handle,ms,x,y,advance,choice,meta,null);
             }
+            if(presentation!=null)presentation.request();
             if(!onTitle&&meta[NativeGame.TICK_EXECUTED]==0){
                 syncModes();updateUi();startFrameClock();
                 return;
@@ -2693,6 +2729,7 @@ final class GameRunner {
         if(stopped!=null)stopped.close();
     }
     private void broken(Throwable reason){
+        if(presentation!=null)presentation.reset();
         tasks.removeCallbacks(debugTicker);
         tasks.removeCallbacks(ticker);cancelMovieContinuation();failed=true;stopSound();
         Log.e("SystemNNN","Game session failed",reason);
@@ -2707,6 +2744,7 @@ final class GameRunner {
         replaceSurface(0);
         postProgressFlush(() -> {
             try{
+                if(presentation!=null)presentation.reset();
                 active=false;tasks.removeCallbacks(ticker);cancelMovieContinuation();pendingMovieExitColor=null;moviePlaying=false;movieError=null;stopSound();writeAudioOverrides();
                 return writeReadLines();
             }finally{

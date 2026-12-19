@@ -10,6 +10,17 @@
     "items": [
       { "key": "fullscreen", "type": "boolean", "title": "全屏显示", "default": true },
       {
+        "key": "fpsLimit", "type": "enum", "title": "帧率限制", "default": "AUTO",
+        "description": "AUTO 由系统调度。手动档限制游戏画面的帧率上限，不改变剧情和音频速度。",
+        "options": [
+          { "value": "AUTO", "title": "AUTO" },
+          { "value": "30", "title": "30 FPS" },
+          { "value": "60", "title": "60 FPS" },
+          { "value": "90", "title": "90 FPS" },
+          { "value": "120", "title": "120 FPS" }
+        ]
+      },
+      {
         "key": "readingSize", "type": "enum", "title": "阅读字号", "default": "85",
         "description": "只调整剧情正文和行距。",
         "options": [

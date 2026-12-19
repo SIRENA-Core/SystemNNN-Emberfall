@@ -1,8 +1,9 @@
 <resources>
     <string name="systemnnn_debug_mode">调试模式</string>
+    <string name="systemnnn_fps_limit">帧率限制</string>
     <string-array name="systemnnn_debug_lines">
         <item>%1$s @%2$d · %3$s · 模式 %4$d · %5$d ms</item>
-        <item>%1$d×%2$d · 图层 %3$d/%4$d · 上限 %5$d</item>
+        <item>%1$d×%2$d · 图层 %3$d/%4$d · 上限 %5$d · 限帧 %6$s</item>
         <item>存档 %1$d 槽 · %2$s · 台词写 %3$d B / 读 %4$s</item>
         <item>BGM %1$s · 语音 %2$d · 音效 %3$d · 警告 %4$d</item>
         <item>%1$s · %2$d 帧 · 平均提交 %3$.2f ms · 失败 %4$d</item>

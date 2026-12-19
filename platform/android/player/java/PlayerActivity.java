@@ -74,6 +74,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     private Runnable panelBack;
     private boolean fromTyn;
     private TynModuleSettings moduleSettings;
+    private int fpsLimit;
     private int width=1280,height=720,lastX=0,lastY=0;
     private final int[] storyOrigin=new int[2];
     private float storyDownX,storyDownY;
@@ -187,7 +188,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         LinearLayout home=message(getApplicationInfo().loadLabel(getPackageManager()).toString(),
             reason==null?hint:reason+"\n"+hint,"选择游戏目录",
             v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),32));
-        int label=GameDebugOverlay.modeLabel(this);
+        int label=GameDebugOverlay.labelId(this,"systemnnn_debug_mode");
         if(label!=0){
             CheckBox debug=new CheckBox(this);
             debug.setText(label);
@@ -196,6 +197,31 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             debug.setOnCheckedChangeListener((view,checked)->debugMode=checked);
             home.addView(debug,2,new LinearLayout.LayoutParams(-2,-2));
         }
+        int fpsLabel=GameDebugOverlay.labelId(this,"systemnnn_fps_limit");
+        if(fpsLabel!=0){
+            Button limit=new Button(this);
+            String title=getString(fpsLabel);
+            limit.setText(title+" · "+FrameRateLimit.label(standaloneFpsLimit()));
+            limit.setOnClickListener(v->{
+                String[] values=FrameRateLimit.VALUES;
+                String[] labels=new String[values.length];
+                int current=standaloneFpsLimit(),selected=0;
+                for(int index=0;index<values.length;index++){
+                    int fps=FrameRateLimit.parse(values[index]);
+                    labels[index]=FrameRateLimit.label(fps);
+                    if(fps==current)selected=index;
+                }
+                new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels,selected,(dialog,index)->{
+                    userPreferences.edit().putString(FrameRateLimit.PREFERENCE,values[index]).apply();
+                    limit.setText(title+" · "+labels[index]);
+                    dialog.dismiss();
+                }).show();
+            });
+            home.addView(limit,2);
+        }
+    }
+    private int standaloneFpsLimit(){
+        return FrameRateLimit.parse(userPreferences.getString(FrameRateLimit.PREFERENCE,"AUTO"));
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
@@ -338,6 +364,10 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         catch(IOException|SecurityException e){message("无法打开游戏存档目录",e.getMessage(),"重试",v->inspectAccess());return;}
         File directory=saves.directory();
         if(!(directory.isDirectory()?directory:game).canWrite() && requestGameAccess(true))return;
+        fpsLimit=moduleSettings!=null?moduleSettings.fpsLimit:fromTyn?0:standaloneFpsLimit();
+        WindowManager.LayoutParams window=getWindow().getAttributes();
+        window.preferredRefreshRate=fpsLimit;
+        getWindow().setAttributes(window);
         storyPlane.release();
         root.removeAllViews();
         storyTouchSlop=ViewConfiguration.get(this).getScaledTouchSlop();
@@ -385,7 +415,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             stage.addView(debugOverlay,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
         }
         runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,
-                settings,moduleSettings,debugMode,this);
+                settings,moduleSettings,fpsLimit,debugMode,this);
         GameRunner surfaceOwner=runner;
         screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             private Surface attached;
@@ -475,7 +505,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         ui.post(()->{
             if(owner!=runner||!foreground||debugOverlay==null||!owner.acceptsDebugFrame(generation,binding))return;
             int width=dialoguePanel.getVisibility()==View.VISIBLE?dialoguePanel.measuredBodyWidth():0;
-            debugOverlay.update(state,render,script,bgm,width,settings.readingSize);
+            debugOverlay.update(state,render,script,bgm,width,settings.readingSize,fpsLimit);
         });
     }
     @Override public void frame(GameRunner.Frame frame,int initialVisible) {

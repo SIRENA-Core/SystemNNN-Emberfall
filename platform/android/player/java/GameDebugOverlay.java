@@ -24,8 +24,8 @@ final class GameDebugOverlay extends TextView {
         String owner=icon==0?context.getPackageName():res.getResourcePackageName(icon);
         return res.getIdentifier(name,type,owner);
     }
-    static int modeLabel(Context context){
-        return id(context,"string","systemnnn_debug_mode");
+    static int labelId(Context context,String name){
+        return id(context,"string",name);
     }
 
     GameDebugOverlay(Context context){
@@ -45,13 +45,13 @@ final class GameDebugOverlay extends TextView {
     }
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event){return false;}
-    static String describe(String[] labels,int[] s,int[] r,String script,String bgm,int textWidth,int readingSize){
+    static String describe(String[] labels,int[] s,int[] r,String script,String bgm,int textWidth,int readingSize,int fpsLimit){
         if(labels.length<9||s==null||s.length<16)return "";
         String wait=s[0]>=0&&s[0]<WAITS.length?WAITS[s[0]]:Integer.toString(s[0]);
         String source=s[9]>=0&&s[9]<3?labels[6+s[9]]:"—";
         String base=String.join("\n",
             String.format(Locale.ROOT,labels[0],file(script),s[1],wait,s[2],s[15]),
-            String.format(Locale.ROOT,labels[1],s[3],s[4],s[5],s[6],s[7]),
+            String.format(Locale.ROOT,labels[1],s[3],s[4],s[5],s[6],s[7],FrameRateLimit.label(fpsLimit)),
             String.format(Locale.ROOT,labels[2],s[8],source,s[10],quantity(s[11]," B")),
             String.format(Locale.ROOT,labels[3],file(bgm),s[12],s[13],s[14]));
         if(textWidth>0)base+="\n"+textWidth+" px · "+readingSize+"%";
@@ -76,8 +76,8 @@ final class GameDebugOverlay extends TextView {
                 .replace('\r',' ').replace('\n',' ').replace('\t',' ');
         return value.codePointCount(0,value.length())>24?value.substring(0,value.offsetByCodePoints(0,23))+"…":value;
     }
-    void update(int[] state,int[] render,String script,String bgm,int textWidth,int size){
-        String text=describe(labels,state,render,script,bgm,textWidth,size);
+    void update(int[] state,int[] render,String script,String bgm,int textWidth,int size,int fpsLimit){
+        String text=describe(labels,state,render,script,bgm,textWidth,size,fpsLimit);
         if(text.isEmpty()){setVisibility(GONE);return;}
         int width=getParent() instanceof android.view.View?((android.view.View)getParent()).getWidth():0;
         width-=getPaddingLeft()+getPaddingRight();

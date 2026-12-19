@@ -16,6 +16,7 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
     private static final int FIRST_FRAME_RETRY_MS=100,MAX_FIRST_FRAME_RETRIES=4;
     private final UiPreviewPool pool;
     private final Handler tasks;
+    private final FrameRateLimit presentation;
     private final Handler main=new Handler(Looper.getMainLooper());
     private int frameMs;
     private final ChartBackdrop chart;
@@ -41,6 +42,7 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
                      int frameMs,int[] saved,int savedWidth,int savedHeight,ChartBackdrop chart){
         super(context);this.pool=pool;tasks=pool.tasks;this.frameMs=frameMs;
         this.chart=chart;
+        presentation=pool.fpsLimit()==0?null:new FrameRateLimit(pool.fpsLimit(),tasks,this::presentScheduled);
         setOpaque(false);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         if(chart==null)setSurfaceTextureListener(this);else setAlpha(0);
         tasks.post(()->{
@@ -177,6 +179,7 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
     void active(boolean value){tasks.post(()->{if(active!=value){active=value;schedule();}});}
     void hold(boolean value){tasks.post(()->{if(held!=value){held=value;schedule();}});}
     private void schedule(){
+        if(presentation!=null)presentation.reset();
         tasks.removeCallbacks(ticker);
         tasks.removeCallbacks(retryFirstFrame);
         boolean connected=connectedTexture!=null&&connectedTexture==requestedTexture;
@@ -221,6 +224,19 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
             if(texture==requestedTexture)failed(e);
         }
     }};
+    private boolean presentScheduled(){
+        long handle=handle();
+        if(handle==0||!active||held||pageHeld)return false;
+        try{
+            if(chart!=null){
+                if(chartFramePending)return false;
+                publishChart();
+                return chartFramePending;
+            }
+            if(!frameReady||connectedTexture==null||connectedTexture!=requestedTexture)return false;
+            return NativeUiPreview.presentFrame(handle);
+        }catch(RuntimeException|LinkageError e){failed(e);return false;}
+    }
     private final Runnable ticker=new Runnable(){public void run(){
         long handle=handle();
         if(handle==0||!active||held||pageHeld||chart==null&&
@@ -229,11 +245,14 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
         int elapsed=(int)Math.min(Integer.MAX_VALUE,Math.max(0,now-lastTickAt));
         lastTickAt=now;
         try{
-            int nextPeriod=NativeUiPreview.tick(handle,mouseX,mouseY,clicked,pointerHeld,elapsed,resetClock);
+            int nextPeriod=presentation==null?
+                NativeUiPreview.tick(handle,mouseX,mouseY,clicked,pointerHeld,elapsed,resetClock):
+                NativeUiPreview.stepOnly(handle,mouseX,mouseY,clicked,pointerHeld,elapsed,resetClock);
             resetClock=false;
             deadline=nextPeriod==frameMs?now-late%frameMs+frameMs:now+nextPeriod;
             frameMs=nextPeriod;
-            if(chart!=null)publishChart();
+            if(presentation!=null)presentation.request();
+            else if(chart!=null)publishChart();
             clicked=false;
             tasks.postAtTime(this,deadline);
         }catch(RuntimeException|LinkageError e){failed(e);}
@@ -249,6 +268,7 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
         if(getParent() instanceof GameUiPanel)((GameUiPanel)getParent()).backgroundFailed(this,e);
     }
     private void release(boolean reusable){
+        if(presentation!=null)presentation.reset();
         tasks.removeCallbacks(ticker);
         tasks.removeCallbacks(retryFirstFrame);
         if(lease!=null){lease.release(reusable);lease=null;}

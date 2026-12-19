@@ -11,10 +11,11 @@ final class RuntimeHandle implements AutoCloseable {
     }
 
     private final File root;
+    final int fpsLimit;
     private long token;
     private long revision;
     private UiPreviewPool previews;
-    RuntimeHandle(File root,long token){this.root=root;this.token=token;}
+    RuntimeHandle(File root,long token,int fpsLimit){this.root=root;this.token=token;this.fpsLimit=fpsLimit;}
     synchronized Borrow borrowPreview(){
         return token==0?null:new Borrow(NativeGame.cloneContext(token),revision);
     }

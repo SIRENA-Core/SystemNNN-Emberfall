@@ -155,6 +155,7 @@ run_suite("com.tyranor.runtime.systemnnn.MessagePlaneTokenTest")
 run_suite("com.tyranor.runtime.systemnnn.MovieContinuationTest")
 run_suite("com.tyranor.runtime.systemnnn.DialogueLayoutTest", *([dea_zh] if dea_zh.is_dir() else []))
 run_suite("com.tyranor.runtime.systemnnn.GameDebugOverlayTest", repo / "platform/android/player/res")
+run_suite("com.tyranor.runtime.systemnnn.FrameRateLimitTest")
 run_suite("com.tyranor.runtime.systemnnn.ChartViewTest")
 run_suite(
     "com.tyranor.runtime.systemnnn.DialogueMarkupTest",
