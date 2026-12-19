@@ -31,8 +31,7 @@ JAVA_DIR = ROOT / "platform/android/player/java"
 DEFAULT_OUTPUT = ROOT / "crates/emberfall-android/src/legacy_trampolines.rs"
 
 CLASSES = ("NativeGame", "NativeUiPreview", "MoviePlayback")
-# TYN's 158 NativeGame methods plus the standalone open/openWithRuntime pair.
-EXPECTED_COUNTS = {"NativeGame": 160, "NativeUiPreview": 20, "MoviePlayback": 8}
+EXPECTED_COUNTS = {"NativeGame": 162, "NativeUiPreview": 22, "MoviePlayback": 8}
 # Extra legacy C++ exports exist without a Java declaration (for example
 # copyStoryFrame/takeScreenLayer); only Java-declared methods get trampolines.
 JNI_PACKAGE_PREFIX = "Java_com_tyranor_runtime_systemnnn_"

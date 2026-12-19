@@ -194,16 +194,16 @@ void step(Preview& p,const emberfall::scene::InputState& input,std::optional<uns
                                  : p.game->step_ui_background(input,p.loop);
     if(state.wait==emberfall::scene::Wait::Error)throw std::runtime_error(state.error);
 }
-void present(Preview& p){
-    if(!p.window||(!p.repaint&&!p.game->needs_redraw()))return;
+bool present(Preview& p){
+    if(!p.window||(!p.repaint&&!p.game->needs_redraw()))return false;
     const auto& src=p.game->surface();ANativeWindow_Buffer dst{};
     if(p.window_geometry_pending){
         if(ANativeWindow_setBuffersGeometry(p.window,src.width,src.height,WINDOW_FORMAT_RGBA_8888)!=0){
-            p.repaint=true;return;
+            p.repaint=true;return false;
         }
         p.window_geometry_pending=false;
     }
-    if(ANativeWindow_lock(p.window,&dst,nullptr)!=0){p.repaint=true;return;}
+    if(ANativeWindow_lock(p.window,&dst,nullptr)!=0){p.repaint=true;return false;}
     if(emberfall::android::rgba_window_buffer(dst,static_cast<int>(src.width),static_cast<int>(src.height))){
         auto row=static_cast<unsigned char*>(dst.bits);const auto* rgb=src.rgb.data();
         for(unsigned y=0;y<src.height;++y,row+=static_cast<std::size_t>(dst.stride)*4){
@@ -214,6 +214,7 @@ void present(Preview& p){
         p.repaint=true;p.window_geometry_pending=true;
     }
     if(ANativeWindow_unlockAndPost(p.window)!=0)p.repaint=true;
+    return !p.repaint;
 }
 }
 #define API extern "C" JNIEXPORT
@@ -463,7 +464,7 @@ API jintArray JNICALL FN(chartTextureWithinBudget)(JNIEnv* env,jclass,jlong hand
         return chart_texture_pixels(env,*texture,transparent==JNI_TRUE,budget);
     }catch(const std::exception& e){fail(env,e.what());return nullptr;}
 }
-API jint JNICALL FN(tick)(JNIEnv* env,jclass,jlong handle,jint x,jint y,jboolean clicked,jboolean held,jint elapsed_ms,jboolean reset_clock){
+static jint advance_preview(JNIEnv* env,jlong handle,jint x,jint y,jboolean clicked,jboolean held,jint elapsed_ms,jboolean reset_clock,bool draw){
     try{
         if(elapsed_ms<0)throw std::invalid_argument("Invalid UI background elapsed time");
         auto& p=prepared_preview(handle);
@@ -471,9 +472,19 @@ API jint JNICALL FN(tick)(JNIEnv* env,jclass,jlong handle,jint x,jint y,jboolean
         emberfall::scene::InputState input;input.mouse_x=x;input.mouse_y=y;
         input.advance=clicked==JNI_TRUE;input.held=held==JNI_TRUE;
         step(p,input,static_cast<unsigned>(elapsed_ms));
-        present(p);
+        if(draw)present(p);
         return static_cast<jint>(p.game->frame_ms());
     }catch(const std::exception& e){fail(env,e.what());return 0;}
+}
+API jint JNICALL FN(tick)(JNIEnv* env,jclass,jlong handle,jint x,jint y,jboolean clicked,jboolean held,jint elapsed_ms,jboolean reset_clock){
+    return advance_preview(env,handle,x,y,clicked,held,elapsed_ms,reset_clock,true);
+}
+API jint JNICALL FN(stepOnly)(JNIEnv* env,jclass,jlong handle,jint x,jint y,jboolean clicked,jboolean held,jint elapsed_ms,jboolean reset_clock){
+    return advance_preview(env,handle,x,y,clicked,held,elapsed_ms,reset_clock,false);
+}
+API jboolean JNICALL FN(presentFrame)(JNIEnv* env,jclass,jlong handle){
+    try{return present(prepared_preview(handle))?JNI_TRUE:JNI_FALSE;}
+    catch(const std::exception& e){fail(env,e.what());return JNI_FALSE;}
 }
 API void JNICALL FN(close)(JNIEnv*,jclass,jlong handle){delete reinterpret_cast<Preview*>(handle);}
 API jlong JNICALL FN(createWipe)(JNIEnv* env,jclass,jobject before,jobject after,jint color,jint width,jint height) {

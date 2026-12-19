@@ -26,6 +26,9 @@ final class NativeGame {
     static native void releaseSurface(long token);
     static native void deactivateSurface(long token);
     static native void bindSurface(long handle,long token);
+    // Manual caps separate periodic presentation from the game's native logic tick.
+    static native void deferTickPresentation(long handle,boolean enabled);
+    static native long presentScheduledFrame(long handle);
     static native void presentSurface(long handle);
     static native long presentStoryFrame(long handle);
     static native boolean configureMenuBackground(long handle,int mode,byte[] script,byte[] background,boolean repeat);

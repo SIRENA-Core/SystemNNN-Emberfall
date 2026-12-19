@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-// ---- NativeGame (160 methods) ----
+// ---- NativeGame (162 methods) ----
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_open(
@@ -295,6 +295,42 @@ pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_bind
         );
     }
     unsafe { legacy(env, class, handle, token) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_deferTickPresentation(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+    enabled: u8,
+) {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeGame_deferTickPresentation"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+            enabled: u8,
+        );
+    }
+    unsafe { legacy(env, class, handle, enabled) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_presentScheduledFrame(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+) -> i64 {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeGame_presentScheduledFrame"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+        ) -> i64;
+    }
+    unsafe { legacy(env, class, handle) }
 }
 
 #[no_mangle]
@@ -3058,7 +3094,7 @@ pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_audi
     unsafe { legacy(env, class, handle, stereo, frames) }
 }
 
-// ---- NativeUiPreview (20 methods) ----
+// ---- NativeUiPreview (22 methods) ----
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartLayerRevision(
@@ -3412,6 +3448,52 @@ pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeUiPreview
         ) -> i32;
     }
     unsafe { legacy(env, class, handle, mouseX, mouseY, clicked, held, elapsedMs, resetClock) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeUiPreview_stepOnly(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+    mouseX: i32,
+    mouseY: i32,
+    clicked: u8,
+    held: u8,
+    elapsedMs: i32,
+    resetClock: u8,
+) -> i32 {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeUiPreview_stepOnly"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+            mouseX: i32,
+            mouseY: i32,
+            clicked: u8,
+            held: u8,
+            elapsedMs: i32,
+            resetClock: u8,
+        ) -> i32;
+    }
+    unsafe { legacy(env, class, handle, mouseX, mouseY, clicked, held, elapsedMs, resetClock) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeUiPreview_presentFrame(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+) -> u8 {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeUiPreview_presentFrame"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+        ) -> u8;
+    }
+    unsafe { legacy(env, class, handle) }
 }
 
 #[no_mangle]

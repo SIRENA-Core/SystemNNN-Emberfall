@@ -21,6 +21,8 @@ final class NativeUiPreview {
     static native void prime(long handle);
     static native void capture(long handle,Bitmap bitmap);
     static native int tick(long handle,int mouseX,int mouseY,boolean clicked,boolean held,int elapsedMs,boolean resetClock);
+    static native int stepOnly(long handle,int mouseX,int mouseY,boolean clicked,boolean held,int elapsedMs,boolean resetClock);
+    static native boolean presentFrame(long handle);
     static native void close(long handle);
     static native long createWipe(Bitmap before,Bitmap after,int color,int width,int height);
     static native void drawWipe(long handle,Bitmap target,int type,int frame,int frames);

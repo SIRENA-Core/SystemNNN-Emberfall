@@ -50,6 +50,7 @@ struct Player {
     jlong plane_submitted_at=0;
     unsigned width=0,height=0;
     bool repaint=true,window_geometry_pending=true;
+    bool defer_tick_presentation=false;
     bool overlap_endpoint=false;
     std::uint64_t remainder=0;
     bool title=false,loop_title=false;
@@ -484,6 +485,13 @@ API void JNICALL FN(presentSurface)(JNIEnv* env,jclass,jlong handle) {
     try { present(player(handle)); }
     catch (const std::exception& e) { fail(env,e.what()); }
 }
+API void JNICALL FN(deferTickPresentation)(JNIEnv*,jclass,jlong handle,jboolean enabled) {
+    player(handle).defer_tick_presentation=enabled==JNI_TRUE;
+}
+API jlong JNICALL FN(presentScheduledFrame)(JNIEnv* env,jclass,jlong handle) {
+    try { return present(player(handle),true); }
+    catch (const std::exception& e) { fail(env,e.what()); return 0; }
+}
 API jboolean JNICALL FN(configureMenuBackground)(JNIEnv* env,jclass,jlong handle,jint mode,jbyteArray script,
                                                 jbyteArray background,jboolean repeat) {
     try {
@@ -521,7 +529,7 @@ API jint JNICALL FN(advanceOpening)(JNIEnv* env,jclass,jlong handle,jint elapsed
         const auto wait=elapsed_ms ? step_title(p,static_cast<unsigned>(elapsed_ms)) : p.game->state().wait;
         if (wait!=Wait::Ended && wait!=Wait::Running && wait!=Wait::Draw && wait!=Wait::Overlap)
             throw std::runtime_error("Opening background waits for unsupported input");
-        present(p);
+        if (!p.defer_tick_presentation || wait==Wait::Ended) present(p);
         return wait==Wait::Ended?0:static_cast<jint>(p.game->frame_ms());
     } catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
@@ -634,7 +642,7 @@ void tick(JNIEnv* env,jlong handle,jint ms,jint x,jint y,jboolean advance,jint c
                     p.back_script.clear();
                 }
             }
-            present(p);
+            if (!p.defer_tick_presentation || ms==0) present(p);
             const jint info[]={6,0,0,static_cast<jint>(p.width),static_cast<jint>(p.height),static_cast<jint>(p.game->frame_ms()),0};
             env->SetIntArrayRegion(meta,0,7,info);
             if (with_clock) {const jint empty[]={0,0};env->SetIntArrayRegion(meta,7,2,empty);}
@@ -650,8 +658,12 @@ void tick(JNIEnv* env,jlong handle,jint ms,jint x,jint y,jboolean advance,jint c
             }
             return;
         }
-        if (!replay && has_surface(p) && p.compositor.waiting_for_draw(*p.game)) {
-            present(p,true);
+        // PREPAREOVERRAP after a completed wipe must see its endpoint even
+        // when the next scheduled presentation falls after the next tick.
+        const bool endpoint_pending=p.defer_tick_presentation && p.overlap_endpoint &&
+                                    (p.repaint || p.game->needs_redraw());
+        if (!replay && has_surface(p) && (endpoint_pending || p.compositor.waiting_for_draw(*p.game))) {
+            if (!p.defer_tick_presentation) present(p,true);
             p.game->reset_frame_pacing();
             frame_meta(env,p,meta);
             if (with_clock) {const jint clock_values[]={0,0};env->SetIntArrayRegion(meta,7,2,clock_values);}
@@ -704,7 +716,7 @@ void tick(JNIEnv* env,jlong handle,jint ms,jint x,jint y,jboolean advance,jint c
         const bool replace_large=before_large!=large_dialogue(f) && p.game->needs_redraw();
         const bool stage=!mailbox_attached && stage_story && has_surface(p) && story && (before_overlap!=in_overlap || replace_large);
         if (stage_story) *stage_story=stage;
-        if (!replay && !stage) present(p,true);
+        if (!replay && !stage && !p.defer_tick_presentation) present(p,true);
         frame_meta(env,p,meta);
         if (with_clock) {
             const jint values[]={sampled ? sampled->date : 0,sampled ? sampled->milliseconds : 0};
