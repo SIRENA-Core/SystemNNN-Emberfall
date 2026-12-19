@@ -2,14 +2,29 @@
     <string name="systemnnn_debug_mode">デバッグモード</string>
     <string name="systemnnn_fps_limit">フレームレート制限</string>
     <string-array name="systemnnn_debug_lines">
-        <item>%1$s @%2$d · %3$s · モード %4$d · %5$d ms</item>
-        <item>%1$d×%2$d · レイヤー %3$d/%4$d · 上限 %5$d · 制限 %6$s</item>
-        <item>セーブ %1$d · %2$s · 書込 %3$d B / 読込 %4$s</item>
-        <item>BGM %1$s · 音声 %2$d · SE %3$d · 警告 %4$d</item>
-        <item>%1$s · %2$d 枚 · 平均送信 %3$.2f ms · 失敗 %4$d</item>
-        <item>描画 GPU %1$d / CPU→GPU %2$d · 転送 %3$d · 待機 %4$d</item>
-        <item>ファイル</item>
-        <item>セーブ</item>
-        <item>EXE</item>
+        <item>現在 %1$s FPS</item>
+        <item>制限 %1$s</item>
+        <item>レイヤー %1$d/%2$d</item>
+        <item>文字 %1$d%%</item>
+        <item>音声 %1$d</item>
+        <item>効果音 %1$d</item>
+        <item>警告 %1$d</item>
+        <item>送信失敗 %1$d</item>
+    </string-array>
+    <string-array name="systemnnn_debug_states">
+        <item>実行</item>
+        <item>描画</item>
+        <item>画面切替</item>
+        <item>会話</item>
+        <item>選択肢</item>
+        <item>終了</item>
+        <item>エラー</item>
+        <item>ムービー</item>
+        <item>場所</item>
+        <item>メニュー</item>
+        <item>操作</item>
+        <item>ロゴ</item>
+        <item>オープニング</item>
+        <item>タイトル</item>
     </string-array>
 </resources>

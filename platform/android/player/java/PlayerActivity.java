@@ -412,7 +412,9 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if(debugMode){
             debugOverlay=new GameDebugOverlay(this);
             debugOverlay.setTranslationZ(dp(8));
-            stage.addView(debugOverlay,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
+            FrameLayout.LayoutParams hud=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START);
+            hud.setMargins(dp(6),dp(6),dp(6),0);
+            stage.addView(debugOverlay,hud);
         }
         runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,
                 settings,moduleSettings,fpsLimit,debugMode,this);
@@ -446,6 +448,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                     long timestamp=texture.getTimestamp();
                     surfaceOwner.textureUpdated(timestamp);
                     storyPlane.textureUpdated(timestamp);
+                    recordGameFrame(screen);
                 }
             }
         });
@@ -498,14 +501,23 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         refreshAfterLoad=true;modeUnderPanel=null;
         if(quickNoticeView!=null)quickNoticeView.clear();
     });}
+    static void recordGameFrame(View source){
+        if(!(source.getContext() instanceof PlayerActivity))return;
+        PlayerActivity player=(PlayerActivity)source.getContext();
+        if(player.debugOverlay==null||!player.foreground||!source.isShown())return;
+        if(player.moviePlayback!=null&&source!=player.moviePlayback)return;
+        player.debugOverlay.frame(source.getDrawingTime());
+    }
     private void hideDebugOverlay(){
-        if(debugOverlay!=null)debugOverlay.setVisibility(View.GONE);
+        if(debugOverlay!=null)debugOverlay.hide();
     }
     @Override public void debugFrame(GameRunner owner,long generation,long binding,int[] state,int[] render,String script,String bgm){
         ui.post(()->{
             if(owner!=runner||!foreground||debugOverlay==null||!owner.acceptsDebugFrame(generation,binding))return;
-            int width=dialoguePanel.getVisibility()==View.VISIBLE?dialoguePanel.measuredBodyWidth():0;
-            debugOverlay.update(state,render,script,bgm,width,settings.readingSize,fpsLimit);
+            int size=dialoguePanel.getVisibility()==View.VISIBLE?settings.readingSize:0;
+            // The underlying scene snapshot is stale while another screen owns the picture.
+            boolean compact=gamePanel!=null||panelsOpen>0||moviePlayback!=null||movieErrorPanel!=null||logoPanel!=null;
+            debugOverlay.update(state,render,script,bgm,size,fpsLimit,compact);
         });
     }
     @Override public void frame(GameRunner.Frame frame,int initialVisible) {

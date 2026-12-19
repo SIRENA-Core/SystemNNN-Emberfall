@@ -154,7 +154,6 @@ final class DialoguePanel extends FrameLayout implements StoryPlaneView.Host {
     int bodyX(){return style.bodyX(layout);}
     int bodyY(){return style.bodyY(layout);}
     int bodyWidth(){return style.bodyWidth(layout);}
-    int measuredBodyWidth(){return body.getWidth();}
     int bodyHeight(){return style.bodyHeight(layout);}
     private void colors(){
         boolean read=wasRead&&settings.changeReadColor;

@@ -155,7 +155,9 @@ final class MoviePlayback extends FrameLayout implements TextureView.SurfaceText
     }
 
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {
+        if (texture == requestedTexture) PlayerActivity.recordGameFrame(this);
+    }
 
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
         boolean stillPlaying;

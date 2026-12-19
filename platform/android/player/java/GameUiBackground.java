@@ -295,7 +295,9 @@ final class GameUiBackground extends TextureView implements TextureView.SurfaceT
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
     @Override public void onSurfaceTextureUpdated(SurfaceTexture texture){
-        if(closed||requestedTexture!=texture||frameReady)return;
+        if(closed||requestedTexture!=texture)return;
+        PlayerActivity.recordGameFrame(this);
+        if(frameReady)return;
         frameReady=true;
         tasks.post(this::schedule);
         Runnable presented=pagePresented;pagePresented=null;

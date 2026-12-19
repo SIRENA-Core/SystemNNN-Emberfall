@@ -2,14 +2,29 @@
     <string name="systemnnn_debug_mode">调试模式</string>
     <string name="systemnnn_fps_limit">帧率限制</string>
     <string-array name="systemnnn_debug_lines">
-        <item>%1$s @%2$d · %3$s · 模式 %4$d · %5$d ms</item>
-        <item>%1$d×%2$d · 图层 %3$d/%4$d · 上限 %5$d · 限帧 %6$s</item>
-        <item>存档 %1$d 槽 · %2$s · 台词写 %3$d B / 读 %4$s</item>
-        <item>BGM %1$s · 语音 %2$d · 音效 %3$d · 警告 %4$d</item>
-        <item>%1$s · %2$d 帧 · 平均提交 %3$.2f ms · 失败 %4$d</item>
-        <item>场景 GPU %1$d / CPU→GPU %2$d · 整图 %3$d · 等待 %4$d</item>
-        <item>游戏文件</item>
-        <item>读档</item>
-        <item>EXE</item>
+        <item>实时 %1$s FPS</item>
+        <item>限帧 %1$s</item>
+        <item>图层 %1$d/%2$d</item>
+        <item>字号 %1$d%%</item>
+        <item>语音 %1$d</item>
+        <item>音效 %1$d</item>
+        <item>警告 %1$d</item>
+        <item>提交失败 %1$d</item>
+    </string-array>
+    <string-array name="systemnnn_debug_states">
+        <item>运行</item>
+        <item>绘制</item>
+        <item>转场</item>
+        <item>对白</item>
+        <item>选项</item>
+        <item>结束</item>
+        <item>错误</item>
+        <item>影片</item>
+        <item>地点</item>
+        <item>菜单</item>
+        <item>互动</item>
+        <item>启动</item>
+        <item>开场</item>
+        <item>标题</item>
     </string-array>
 </resources>
