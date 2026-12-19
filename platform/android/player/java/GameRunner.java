@@ -2602,7 +2602,7 @@ final class GameRunner {
         PROGRESS_HANDOFFS.remove(readFile,predecessor);
     }
     private void persistProgress(GameProgress.State state,int[] gallery) throws IOException {
-        pcSystemSave.write(state,gallery);
+        pcSystemSave.write(state,gallery,preserveDamagedProgress);
         if(!preserveDamagedProgress)progressStore.write(state);
         try{galleryStore.write(gallery);}
         catch(IOException | RuntimeException e){Log.w("SystemNNN","Unable to save legacy gallery progress",e);}

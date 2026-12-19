@@ -377,6 +377,13 @@ final class PcSystemSave {
     }
 
     void write(GameProgress.State state,int[] gallery) throws IOException {
+        write(state,gallery,false);
+    }
+
+    // When a damaged Android progress file is being preserved, the PC
+    // archive is the only durable copy. The handoff must retain failed writes.
+    void write(GameProgress.State state,int[] gallery,boolean requireArchive) throws IOException {
+        if(damaged&&requireArchive)throw new InvalidFile(file,null);
         if(!damaged)try {
             Archive archive=liveArchive();
             boolean fresh=archive==null;
@@ -391,8 +398,8 @@ final class PcSystemSave {
                 commit(file,archive.bytes);
             }
         }catch(InvalidFile invalid){
-            // Let the Android progress store keep working. The PC file is kept intact.
             damaged=true;
+            if(requireArchive)throw invalid;
             LOG.warning(invalid.getMessage());
         }
         if(result!=null && !damagedResult){

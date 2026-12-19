@@ -149,6 +149,7 @@ public final class PcSystemSaveTest {
             check(!PcSystemSave.isChartFile(name),"Unmanaged Unicode name is not a PC chart alias");
         Path directory=Files.createTempDirectory("pc-chart-test-");
         try{
+            progressHandoff(directory);
             chartProgress(directory);
             legacyChartProgress(directory);
             chartWireProgress(directory);
@@ -158,6 +159,44 @@ public final class PcSystemSaveTest {
                 for(Path file:(Iterable<Path>)files.sorted(Comparator.reverseOrder())::iterator)Files.delete(file);
             }
         }
+    }
+
+    private static void progressHandoff(Path directory) throws Exception {
+        Path root=Files.createDirectory(directory.resolve("progress-game"));
+        Path sav=Files.createDirectory(root.resolve("sav"));
+        GameUiAssets.Config game=GameUiAssets.readConfig(root.toFile(),"game");
+        PcSystemSave save=PcSystemSave.open(root.toFile(),sav.toFile(),game,new int[]{3,0});
+        Path archive=sav.resolve("sysfile3.sav");
+        GameProgress.State state=blank();
+        int[] gallery=new int[0];
+        save.write(state,gallery);
+        check(save.load().live,"PC archive is valid at startup");
+
+        Path base=sav.resolve("emberfall.read"),backup=sav.resolve("emberfall.read.bak");
+        byte[] badBase={1,2,3},badBackup={4,5,6};
+        Files.write(base,badBase);
+        Files.write(backup,badBackup);
+        boolean preserve=false;
+        try{new GameProgress(base.toFile()).read();}
+        catch(GameProgress.InvalidBase expected){preserve=true;}
+        check(preserve,"neither Android progress generation can be used");
+        state.variables[9]=41;
+        save.write(state,gallery,preserve);
+        check(save.restore(save.load(),null).variables[9]==41,"a healthy PC archive remains writable");
+
+        byte[] truncated=Arrays.copyOf(Files.readAllBytes(archive),17);
+        Files.write(archive,truncated);
+        state.variables[9]=42;
+        for(int attempt=0;attempt<2;attempt++){
+            boolean rejected=false;
+            try{save.write(state,gallery,preserve);}
+            catch(PcSystemSave.InvalidFile expected){rejected=true;}
+            check(rejected,"a failed PC write cannot complete a handoff without an Android fallback");
+        }
+        save.write(state,gallery,false);
+        check(Arrays.equals(truncated,Files.readAllBytes(archive))&&
+            Arrays.equals(badBase,Files.readAllBytes(base))&&Arrays.equals(badBackup,Files.readAllBytes(backup)),
+            "damaged PC and Android progress generations are preserved");
     }
 
     private static void chartProgress(Path directory) throws Exception {
