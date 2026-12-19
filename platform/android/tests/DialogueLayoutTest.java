@@ -24,7 +24,60 @@ public final class DialogueLayoutTest {
         }
         return fields;
     }
+    private static void manualAdvance(){
+        Object first=new Object(),second=new Object();
+        int[] expected={3,12,1,0,0};
+        int[] full=DialogueLayout.composePlaneKey(expected,false,0,true);
+        DialogueAdvance<Object> click=new DialogueAdvance<>();
+        click.reset(first,7);
+        check(click.tap(first,7,false,false,10,11,10)==DialogueAdvance.Action.REVEAL&&!click.pending(),
+            "a reveal never advances even after the complete frame is posted");
+        click.submitted(100,full,expected);
+        check(!click.take(first,7,105),"no implicit advance from revealing");
+        check(click.tap(first,7,false,true,12,13,20)==DialogueAdvance.Action.ADVANCE,
+            "second queued tap survives a reveal processed on the worker");
+        check(click.take(first,7,105)&&!click.take(first,7,105),"a visible line advances exactly once");
+
+        click.reset(second,7);
+        check(click.tap(second,7,false,true,15,16,20)==DialogueAdvance.Action.REVEAL&&!click.pending(),
+            "finishing naturally while processing a typing tap cannot skip the sentence");
+        check(click.tap(second,7,true,true,20,21,30)==DialogueAdvance.Action.ADVANCE&&click.pending(),
+            "a distinct advance is retained before the final text reaches the compositor");
+        check(click.tap(second,7,true,true,30,31,31)==DialogueAdvance.Action.IGNORE&&click.x()==20&&click.y()==21,
+            "repeated taps cannot queue another advance or replace its coordinates");
+        check(!click.take(second,7,500)&&!click.needsRedraw(279),
+            "old texture events and elapsed text reveal time do not acknowledge a pending tap");
+        check(click.needsRedraw(280)&&!click.needsRedraw(5000)&&!click.take(second,7,500),
+            "a timeout asks for one repaint and never bypasses the frame");
+        click.submitted(400,DialogueLayout.composePlaneKey(expected,false,0,false),expected);
+        click.submitted(450,DialogueLayout.composePlaneKey(expected,true,0,true),expected);
+        click.submitted(500,full,new int[]{3,13,1,0,0});
+        click.submitted(0,full,expected);
+        check(click.needsSubmission()&&!click.take(second,7,590),"partial, hidden, different and failed frames never count");
+        click.submitted(600,full,expected);
+        click.submitted(700,full,expected);
+        check(!click.take(second,7,599)&&!click.take(first,7,600)&&!click.take(second,8,600),
+            "reject unconsumed, stale line and detached surface acknowledgements");
+        check(click.take(second,7,600)&&!click.pending()&&!click.take(second,7,700),
+            "the first consumed complete frame wins even if a cursor update is queued");
+
+        click.reset(first,7);
+        click.tap(first,7,true,true,1,2,0);
+        click.reset(second,7);
+        click.submitted(900,full,expected);
+        check(!click.take(second,7,901)&&click.tap(first,7,true,true,3,4,10)==DialogueAdvance.Action.IGNORE,
+            "an old line cannot advance another line in the same session");
+        click.tap(second,7,true,true,1,2,20);
+        click.reset(second,8);
+        check(!click.pending()&&click.needsSubmission()&&click.tap(second,7,true,true,1,2,30)==DialogueAdvance.Action.IGNORE,
+            "replacing the rendering surface discards both the click and its old completion");
+        click.tap(second,8,true,true,1,2,40);
+        click.reset(null,0);
+        check(!click.pending()&&!click.needsSubmission()&&!click.take(second,8,1000),
+            "leaving story mode cancels any delayed input");
+    }
     public static void main(String[] args)throws Exception{
+        manualAdvance();
         check(PlayerActivity.pointerCoordinate(500,100,800,1600,false)==200,"native panel pointer uses stage origin and scale");
         check(PlayerActivity.pointerCoordinate(99.5f,100,800,1600,false)==-1&&
             PlayerActivity.pointerCoordinate(1700,100,800,1600,false)==800,"native panel keeps either outside edge invalid for hit testing");

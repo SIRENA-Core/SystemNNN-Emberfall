@@ -170,6 +170,10 @@ final class DialogueLayout {
         for(int i=0;i<5;i++)if(presented[i]!=expected[i])return false;
         return presented.length<6||(presented[5]&PLANE_UI_HIDDEN)==0;
     }
+    static boolean completeDialogue(int[] presented,int[] expected){
+        return planeKeyMatches(presented,expected)&&expected[0]==NativeGame.DIALOGUE&&
+            presented.length>=6&&(presented[5]&PLANE_TEXT_COMPLETE)!=0;
+    }
     static int choiceSetId(int[] key){
         return key!=null&&key.length>=5?key[4]:0;
     }
@@ -179,8 +183,7 @@ final class DialogueLayout {
     static int evaluatePlaneGate(int[] presented,int[] expected,boolean hasSurface,boolean active,boolean menuOpen,long elapsedMs){
         if(!hasSurface||!active||menuOpen)return GATE_BYPASSED;
         if(expected==null||expected.length<5||(expected[0]!=3&&expected[0]!=4))return GATE_MATCHED;
-        if(planeKeyMatches(presented,expected)&&
-           (expected[0]!=3||presented.length>=6&&(presented[5]&PLANE_TEXT_COMPLETE)!=0))return GATE_MATCHED;
+        if(expected[0]==NativeGame.DIALOGUE?completeDialogue(presented,expected):planeKeyMatches(presented,expected))return GATE_MATCHED;
         return elapsedMs>=PLANE_GATE_TIMEOUT_MS?GATE_TIMED_OUT:GATE_HOLD;
     }
 }

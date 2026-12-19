@@ -83,7 +83,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     private boolean uiHidden,autoMode,skipMode,typing,refreshAfterLoad;
     private int panelsOpen,revealed;
     private String fullBody="";
-    private GameRunner.Frame currentFrame;
+    private GameRunner.Frame currentFrame,storyDownFrame;
     private GameRunner.Modal visibleModal,modeUnderPanel;
     private Bitmap optionalGalleryPrevious;
     private boolean openGalleryAfterTitle;
@@ -379,8 +379,11 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 return false;
             }
             @Override public void onSurfaceTextureUpdated(SurfaceTexture texture){
-                if(runner==surfaceOwner&&attached!=null&&storySurface==attached)
-                    storyPlane.textureUpdated(texture.getTimestamp());
+                if(runner==surfaceOwner&&attached!=null&&storySurface==attached){
+                    long timestamp=texture.getTimestamp();
+                    surfaceOwner.textureUpdated(timestamp);
+                    storyPlane.textureUpdated(timestamp);
+                }
             }
         });
         if (foreground) runner.active(true);
@@ -1377,6 +1380,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             if(!drawDialogue&&!drawChoices){
                 if(target.wait==NativeGame.DIALOGUE&&target.displayBody.glyphCount==0&&!uiHidden)
                     key[5]|=DialogueLayout.PLANE_TEXT_COMPLETE;
+                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 NativeGame.pushMessagePlane(token.value(),null,key,!uiHidden);
                 return;
             }
@@ -1408,6 +1412,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 // A completion acknowledgement describes the pixels just drawn, not the worker's reveal budget.
                 if(target.wait==NativeGame.DIALOGUE&&drawDialogue&&!uiHidden&&dialoguePanel.textComplete())
                     key[5]|=DialogueLayout.PLANE_TEXT_COMPLETE;
+                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 NativeGame.pushStoryPlanes(token.value(),bitmap,drawFloating?floatingBitmap:null,key,!uiHidden);
                 rasterFailures=0;ui.removeCallbacks(retryRaster);
                 if(liveCursor&&(drawDialogue&&dialoguePanel.portraitAnimating()||drawChoices&&choices.animating()))schedulePush();
@@ -2090,13 +2095,18 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if(returningToTitle||preparingPanel!=null)return true;
         int action=event.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN){storyDownX=event.getRawX();storyDownY=event.getRawY();storyDrag=false;}
+        if(action==MotionEvent.ACTION_DOWN){
+            storyDownX=event.getRawX();storyDownY=event.getRawY();storyDrag=false;
+            storyDownFrame=storyPointerActive()?currentFrame:null;
+        }
         if(storyPointerActive()){
             if((action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP)&&
                 Math.hypot(event.getRawX()-storyDownX,event.getRawY()-storyDownY)>storyTouchSlop)storyDrag=true;
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP)storyPointer(event);
         }
-        if(action==MotionEvent.ACTION_UP&&storyDrag&&!nativePanelActive()){
+        boolean crossLine=storyDownFrame!=null&&storyDownFrame.wait==NativeGame.DIALOGUE&&storyDownFrame!=currentFrame;
+        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)storyDownFrame=null;
+        if(action==MotionEvent.ACTION_UP&&(storyDrag&&!nativePanelActive()||crossLine)){
             storyDrag=false;
             MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
             try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
