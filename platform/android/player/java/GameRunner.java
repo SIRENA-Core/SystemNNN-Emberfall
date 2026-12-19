@@ -206,6 +206,7 @@ final class GameRunner {
     private final CompletableFuture<Void> previousProgress;
     private final Listener ui;
     private final boolean debugMode;
+    private final TynModuleSettings moduleSettings;
     private final Context context;
     private final SharedPreferences preferences,userPreferences;
     private final int rate=DeviceAudio.rate();
@@ -309,6 +310,7 @@ final class GameRunner {
     private final GameUiAssets.ModeAssets[] overlayAssets=new GameUiAssets.ModeAssets[2];
 
     private long openSession(byte[] path,long token){
+        if(moduleSettings!=null)return NativeGame.openWithOptions(path,rate,token,moduleSettings.analyzeExecutable,debugMode);
         if(debugMode)try{
             return NativeGame.openWithOptions(path,rate,token,true,true);
         }catch(UnsatisfiedLinkError legacy){
@@ -344,8 +346,9 @@ final class GameRunner {
     }
 
     GameRunner(Context context,File folder,File legacySource,GameSavePaths paths,File legacyFiles,SharedPreferences preferences,
-               SharedPreferences userPreferences,PlayerSettings initial,boolean debugMode,Listener listener) {
+               SharedPreferences userPreferences,PlayerSettings initial,TynModuleSettings moduleSettings,boolean debugMode,Listener listener) {
         this.context=context;
+        this.moduleSettings=moduleSettings;
         this.debugMode=debugMode;
         this.legacySource=legacySource;
         root=folder;ui=listener;this.preferences=preferences;this.userPreferences=userPreferences;settings=initial;
@@ -416,7 +419,9 @@ final class GameRunner {
             }
         }
         // PC loading owns its Auto/Skip decision, including clearAutoAfterLoad.
-        NativeGame.setParameters(candidate,RuntimeSettingsAdapter.persistedOverrides(userPreferences,legacySource,applyPlaybackSettings));
+        NativeGame.setParameters(candidate,RuntimeSettingsAdapter.persistedOverrides(userPreferences,legacySource,moduleSettings==null,applyPlaybackSettings));
+        if(runtime==null&&moduleSettings!=null)
+            NativeGame.setParameters(candidate,RuntimeSettingsAdapter.screenMode(moduleSettings.fullscreen));
         if(runtime==null&&initialProgress!=null){
             if(initialProgress.read!=null)NativeGame.restoreReadState(candidate,initialProgress.read);
             if(initialProgress.variables!=null)NativeGame.setSystemVariables(candidate,initialProgress.variables);

@@ -515,11 +515,15 @@ public final class GameConfigTest {
         for(int auto:new int[]{0,1}){
             SharedPreferences preferences=(SharedPreferences)Proxy.newProxyInstance(
                 SharedPreferences.class.getClassLoader(),new Class<?>[]{SharedPreferences.class},
-                (p,m,a)->Map.of(prefix+6,auto,prefix+105,72));
-            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game),new int[]{6,auto,105,72}),
-                "ordinary startup retains the persisted Auto preference");
-            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game,false),new int[]{105,72}),
+                (p,m,a)->Map.of(prefix+4,0,prefix+6,auto,prefix+105,72));
+            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game),new int[]{4,0,6,auto,105,72}),
+                "standalone startup retains the persisted screen and Auto preferences");
+            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game,true,false),new int[]{4,0,105,72}),
                 "PC load must retain its runtime Auto decision independently of persisted settings");
+            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game,false,true),new int[]{6,auto,105,72}),
+                "the APK module owns the initial screen mode and leaves Auto intact");
+            check(Arrays.equals(RuntimeSettingsAdapter.persistedOverrides(preferences,game,false,false),new int[]{105,72}),
+                "the APK module must not restore a stale screen mode on a PC load");
         }
     }
 

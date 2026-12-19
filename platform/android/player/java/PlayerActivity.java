@@ -73,6 +73,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     private boolean sceneReplay;
     private Runnable panelBack;
     private boolean fromTyn;
+    private TynModuleSettings moduleSettings;
     private int width=1280,height=720,lastX=0,lastY=0;
     private final int[] storyOrigin=new int[2];
     private float storyDownX,storyDownY;
@@ -99,9 +100,13 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     private boolean syncingRuntime;
     private int[] pendingDisplay,pendingAuxiliary;
     private int mouseVariant=Integer.MIN_VALUE,scriptMouse,ctrlKeys;
+    private PlayerSettings readSettings(){
+        int size=moduleSettings==null?PlayerSettings.readingSize(userPreferences):moduleSettings.readingSize;
+        return PlayerSettings.read(preferences,size);
+    }
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener=(p,key) -> {
         if(syncingRuntime||p!=preferences)return;
-        settings=PlayerSettings.read(p,userPreferences);
+        settings=readSettings();
         if (dialoguePanel!=null) dialoguePanel.settings(settings);
         selectDialogueVariant();
         if (runner!=null) runner.settings(key,settings);
@@ -109,13 +114,19 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         updateStatus();
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener readingListener=(p,key)->{
-        if(preferences==null||!PlayerSettings.READING_SIZE.equals(key))return;
-        settings=PlayerSettings.read(preferences,p);
+        if(moduleSettings!=null||preferences==null||!PlayerSettings.READING_SIZE.equals(key))return;
+        settings=readSettings();
         if(dialoguePanel!=null){dialoguePanel.settings(settings);storyPlane.schedulePush();}
     };
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Intent i=getIntent();
+        fromTyn="com.tyranor.runtime.action.LAUNCH".equals(i.getAction());
+        if(fromTyn)moduleSettings=TynModuleSettings.parse(i.getStringExtra(PREFIX+"SETTINGS"));
+        debugMode=moduleSettings!=null?moduleSettings.debugMode:
+            fromTyn?i.getBooleanExtra(GameDebugOverlay.EXTRA,false):
+            saved!=null&&saved.getBoolean(GameDebugOverlay.EXTRA,false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(Build.VERSION.SDK_INT>=28){
             WindowManager.LayoutParams window=getWindow().getAttributes();
@@ -147,11 +158,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         root.requestApplyInsets();
         userPreferences=PlayerSettings.preferences(this);
         userPreferences.registerOnSharedPreferenceChangeListener(readingListener);
-        Intent i=getIntent();
         String path=i.getStringExtra(PREFIX+"FOLDER_PATH");
-        fromTyn="com.tyranor.runtime.action.LAUNCH".equals(i.getAction());
-        debugMode=fromTyn?i.getBooleanExtra(GameDebugOverlay.EXTRA,false):
-            saved!=null&&saved.getBoolean(GameDebugOverlay.EXTRA,false);
         if (!fromTyn) {
             if (saved!=null){
                 path=saved.getString("selectedGame");
@@ -173,6 +180,9 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         inspectAccess();
     }
     private void chooseHome(String reason) {
+        // A game picked here is no longer the one whose overrides the host supplied.
+        fromTyn=false;
+        moduleSettings=null;
         String hint="选择解压后的 SystemNNN 游戏文件夹，里面应有 spt/sys.spt。";
         LinearLayout home=message(getApplicationInfo().loadLabel(getPackageManager()).toString(),
             reason==null?hint:reason+"\n"+hint,"选择游戏目录",
@@ -239,7 +249,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     }
     private String sourceIdentity() throws IOException {
         if(selectedGameTree!=null)return SystemNnnGameImport.sourceIdentity(selectedGameTree);
-        if(!fromTyn)return null;
+        // A v1 settings launch manages sav under FOLDER_PATH. Never redirect it to a private copy.
+        if(!fromTyn||moduleSettings!=null)return null;
         // The external-module launch protocol supplies an absolute path instead of a tree URI.
         java.nio.file.Path source=game.toPath();
         java.nio.file.Path primary=Environment.getExternalStorageDirectory().getCanonicalFile().toPath();
@@ -364,7 +375,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         dialoguePanel.planeInvalidated(storyPlane::schedulePush);
         stage.addView(dialoguePanel,new FrameLayout.LayoutParams(-1,-1)); dialoguePanel.setVisibility(View.GONE);
         preferences=PlayerSettings.displayPreferences(this,legacySource);
-        settings=PlayerSettings.read(preferences,userPreferences);
+        if(moduleSettings!=null)preferences.edit().putBoolean(RuntimeSettingsAdapter.FULLSCREEN,moduleSettings.fullscreen).apply();
+        settings=readSettings();
         dialoguePanel.settings(settings);
         preferences.registerOnSharedPreferenceChangeListener(settingsListener);
         if(debugMode){
@@ -372,7 +384,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             debugOverlay.setTranslationZ(dp(8));
             stage.addView(debugOverlay,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
         }
-        runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,settings,debugMode,this);
+        runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,
+                settings,moduleSettings,debugMode,this);
         GameRunner surfaceOwner=runner;
         screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             private Surface attached;
@@ -650,7 +663,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 for(OriginalSettingsModel.CharacterControl group:model.characters){boolean enabled=(aux[2+(group.index&31)]&(1<<(group.index/32)))==0;
                     for(int id:group.ids)edit.putBoolean("character."+id+".enabled",enabled);}
                 edit.apply();}
-            settings=PlayerSettings.read(preferences,userPreferences);if(dialoguePanel!=null)dialoguePanel.settings(settings);
+            settings=readSettings();if(dialoguePanel!=null)dialoguePanel.settings(settings);
             if(aux!=null&&aux.length>=36){
                 if(dialoguePanel!=null)dialoguePanel.cursorVariant(aux[34]);
                 if(mouseVariant!=aux[35]){mouseVariant=aux[35];updatePointerIcon();}
@@ -688,7 +701,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             panelActionButton.setEnabled(ready);
     }
     private void updatePanelAction(){
-        String label=movieErrorPanel==null&&gamePanel instanceof GameSettingsPanel?"阅读字号":null;
+        String label=moduleSettings==null&&movieErrorPanel==null&&gamePanel instanceof GameSettingsPanel?"阅读字号":null;
         if(label!=null&&!label.contentEquals(panelActionButton.getText()))panelActionButton.setText(label);
         panelActionButton.setVisibility(label==null?View.GONE:View.VISIBLE);
         updatePanelActionEnabled();
@@ -1918,10 +1931,12 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         choiceSetting(box,"自动播放速度",PlayerSettings.AUTO_SPEED,new String[]{"慢","标准","快"},settings.autoSpeed,false);
         choiceSetting(box,"快进范围",PlayerSettings.SKIP_READ_ONLY,new String[]{"仅已读","全部文字"},settings.skipReadOnly?0:1,true);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(box);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("环境设置").setView(scroll)
-            .setNeutralButton("阅读字号",null).setPositiveButton("完成",dialogClick(null)).create();
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("环境设置").setView(scroll)
+            .setPositiveButton("完成",dialogClick(null));
+        if(moduleSettings==null)builder.setNeutralButton("阅读字号",null);
+        AlertDialog dialog=builder.create();
         showPanel(dialog);
-        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v->showReadingSettings());
+        if(moduleSettings==null)dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v->showReadingSettings());
         if(dialog.getWindow()!=null)dialog.getWindow().setLayout(Math.min(dp(760),root.getWidth()-dp(32)),Math.max(dp(200),root.getHeight()-dp(32)));
     }
     private void showReadingSettings() {
@@ -2116,7 +2131,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         return box;
     }
     private void immersive() {
-        boolean full=settings==null||settings.fullscreen;
+        boolean full=settings==null?moduleSettings==null||moduleSettings.fullscreen:settings.fullscreen;
         View decor=getWindow().getDecorView();
         if(full)getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         // Handle insets ourselves on every supported version. Android15+

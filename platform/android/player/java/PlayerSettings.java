@@ -33,14 +33,14 @@ final class PlayerSettings {
         return context.getSharedPreferences("systemnnn_display_"+id,Context.MODE_PRIVATE);
     }
     static PlayerSettings defaults() { return new PlayerSettings(80,80,80,80,1,1,DEFAULT_READING_SIZE,true,100,0,true,false); }
-    static PlayerSettings read(SharedPreferences preferences,SharedPreferences userPreferences) {
+    static PlayerSettings read(SharedPreferences preferences,int readingSize) {
         return new PlayerSettings(preferences.getInt(MUSIC,80),preferences.getInt(SOUND,80),
             preferences.getInt(VOICE,80),preferences.getInt(EFFECT_VOICE,80),
-            preferences.getInt(TEXT_SPEED,1),preferences.getInt(AUTO_SPEED,1),readingSize(userPreferences),
+            preferences.getInt(TEXT_SPEED,1),preferences.getInt(AUTO_SPEED,1),readingSize,
             preferences.getBoolean(SKIP_READ_ONLY,true),preferences.getInt("windowOpacity",100),
-            preferences.getInt("messageWindowIndex",0),preferences.getBoolean("fullscreen",true),preferences.getBoolean("changeReadColor",false));
+            preferences.getInt("messageWindowIndex",0),preferences.getBoolean(RuntimeSettingsAdapter.FULLSCREEN,true),preferences.getBoolean("changeReadColor",false));
     }
-    private static int readingSize(SharedPreferences preferences){
+    static int readingSize(SharedPreferences preferences){
         int value=preferences.getInt(READING_SIZE,DEFAULT_READING_SIZE);
         for(int size:READING_SIZES)if(size==value)return size;
         return DEFAULT_READING_SIZE;

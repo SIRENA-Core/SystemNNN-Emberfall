@@ -11,8 +11,10 @@ final class RuntimeSettingsAdapter {
     // commonSystemParamName.h; same order as commonConfig::m_volumeName.
     private static final int[] VOLUME_IDS={105,100,101,102,103,104,106,107,108,109};
     private static final int[] SWITCH_IDS={-1,200,201,202,203,204,-1,-1,208,209};
-    private static final String[] BOOLEAN_KEYS={"skipReadOnly","fullscreen","autoEnabled","autoContinue","autoSkip","changeReadColor","changeSelectColor","continueVoice"};
-    private static final int[] BOOLEAN_IDS={2,4,6,210,211,212,213,214};
+    static final String FULLSCREEN="fullscreen";
+    private static final int SCREEN_MODE=4;
+    private static final String[] BOOLEAN_KEYS={"skipReadOnly",FULLSCREEN,"autoEnabled","autoContinue","autoSkip","changeReadColor","changeSelectColor","continueVoice"};
+    private static final int[] BOOLEAN_IDS={2,SCREEN_MODE,6,210,211,212,213,214};
     private static final int[] EMPTY=new int[0];
     private static final String RAW_PREFIX="runtime.raw.";
 
@@ -21,7 +23,7 @@ final class RuntimeSettingsAdapter {
         catch(IOException e){throw new IllegalArgumentException("Cannot identify game settings directory",e);}
     }
     private static boolean supported(int id){
-        return id==2||id==4||id==6||id>=100&&id<=109||id>=200&&id<=204||id>=208&&id<=214||extended(id)||id>=500&&id<572;
+        return id==2||id==SCREEN_MODE||id==6||id>=100&&id<=109||id>=200&&id<=204||id>=208&&id<=214||extended(id)||id>=500&&id<572;
     }
     private static boolean extended(int id){return id>=300&&id<316||id>=400&&id<416;}
     static String extendedKey(int id){return "extended."+id;}
@@ -35,11 +37,12 @@ final class RuntimeSettingsAdapter {
 
     /** Only explicit, game-scoped raw overrides. No display values become factory defaults. */
     static int[] persistedOverrides(SharedPreferences preferences,File game){
-        return persistedOverrides(preferences,game,true);
+        return persistedOverrides(preferences,game,true,true);
     }
-    static int[] persistedOverrides(SharedPreferences preferences,File game,boolean includeAutoMode){
+    static int[] screenMode(boolean fullscreen){return new int[]{SCREEN_MODE,fullscreen?1:0};}
+    static int[] persistedOverrides(SharedPreferences preferences,File game,boolean includeScreenMode,boolean includeAutoMode){
         String prefix=namespace(game);Map<String,?> all=preferences.getAll();List<Integer> result=new ArrayList<>();
-        for(int id=0;id<572;id++)if(supported(id)&&(includeAutoMode||id!=6)){
+        for(int id=0;id<572;id++)if(supported(id)&&(includeScreenMode||id!=SCREEN_MODE)&&(includeAutoMode||id!=6)){
             Integer value=integer(all,prefix+id);if(value!=null){result.add(id);result.add(value);}
         }
         // Migration TODO: old global eight-setting values used different units
