@@ -56,6 +56,28 @@ void waits_for_an_active_submission() {
     check(window.releases==1,"Window reference was not released exactly once");
 }
 
+void replacement_needs_its_own_plane_acknowledgement() {
+    using emberfall::android::presented_plane_key;
+    ANativeWindow original,replacement;
+    auto previous=binding_for(original),current=binding_for(replacement);
+    const std::array<std::int32_t,6> complete{3,8,1,0,0,1<<17};
+    const std::array<std::int32_t,8> empty{};
+    const std::uint64_t timestamp=(std::uint64_t{7}<<32)|9;
+    const auto acknowledged=presented_plane_key(previous.get(),timestamp,complete);
+    check(acknowledged[0]==3 && acknowledged[5]==(1<<17) && acknowledged[6]==9 && acknowledged[7]==7,
+          "Successful presentation lost the text flag or timestamp");
+    previous->deactivate();
+    check(presented_plane_key(previous.get(),timestamp,complete)==empty,
+          "A deactivated surface still authorized the previous sentence");
+    check(presented_plane_key(nullptr,timestamp,complete)==empty,"Detached surface reported a frame");
+    check(presented_plane_key(current.get(),0,complete)==empty,
+          "Pending or failed replacement submission reused an old plane key");
+    check(presented_plane_key(current.get(),0,{4,0,0,0,12,0})==empty,
+          "An old choice was acknowledged before the new surface posted");
+    check(presented_plane_key(current.get(),timestamp+1,complete)[6]==10,
+          "New surface did not restore the acknowledgement on success");
+}
+
 void stale_frame_preparation_cannot_reuse_a_destroyed_window() {
     ANativeWindow old_window,new_window;
     auto current=binding_for(old_window);
@@ -84,6 +106,7 @@ void stale_frame_preparation_cannot_reuse_a_destroyed_window() {
 
 int main() {
     waits_for_an_active_submission();
+    replacement_needs_its_own_plane_acknowledgement();
     stale_frame_preparation_cannot_reuse_a_destroyed_window();
     std::puts("Surface binding lifecycle checks passed");
 }

@@ -1690,10 +1690,8 @@ API jintArray JNICALL FN(presentedPlaneKey)(JNIEnv* env,jclass,jlong handle) {
         // Idle, pending and failed presents must retain the timestamp of the
         // last successful submission rather than invent a newer one in Java.
         const auto& p=player(handle);
-        const auto key=p.compositor.presented_plane_key();
-        const auto stamp=static_cast<std::uint64_t>(p.plane_submitted_at);
-        return fixed_int_array(env,std::array<jint,8>{{key[0],key[1],key[2],key[3],key[4],key[5],
-            static_cast<jint>(stamp),static_cast<jint>(stamp>>32)}});
+        return fixed_int_array(env,emberfall::android::presented_plane_key(
+            p.surface.get(),static_cast<std::uint64_t>(p.plane_submitted_at),p.compositor.presented_plane_key()));
     } catch (const std::exception& e) { fail(env,e.what()); return nullptr; }
 }
 API void JNICALL FN(setVolumes)(JNIEnv* env,jclass,jlong handle,jint music,jint sound,jint voice,jint effect_voice) {

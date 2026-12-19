@@ -41,6 +41,7 @@ use raw_window_handle::{
 
 use crate::compose;
 use crate::layer_compose::{EfRenderLayerOp, LayerComposeState};
+use crate::surface_policy::SurfacePolicy;
 use crate::{rgb8_to_rgba8, MAX_FRAME_DIMENSION};
 
 const LOG_TAG: &[u8] = b"EmberfallGpu\0";
@@ -267,12 +268,7 @@ impl Stats {
 struct Presenter {
     core: Option<Core>,
     active: Option<WindowSurface>,
-    /// ANativeWindow_lock takes ownership on software fallback. Do not try
-    /// to attach a GPU surface to that window again before its release.
-    software_window: Option<usize>,
-    /// Set when GPU initialization failed once: later frames return 0
-    /// immediately so C++ stays on the software path without retrying.
-    disabled: bool,
+    policy: SurfacePolicy,
     stats: Stats,
 }
 
@@ -281,8 +277,7 @@ impl Presenter {
         Self {
             core: None,
             active: None,
-            software_window: None,
-            disabled: false,
+            policy: SurfacePolicy::new(),
             stats: Stats::new(),
         }
     }
@@ -321,12 +316,14 @@ impl Presenter {
     /// Returns false when GPU presentation is unavailable for this frame.
     fn ensure_active(&mut self, window: *mut c_void, width: u32, height: u32) -> bool {
         let window_addr = window as usize;
-        if self.disabled || self.software_window == Some(window_addr) {
+        if !self.policy.allows_gpu(window_addr) {
             return false;
         }
         if self.core.as_ref().is_some_and(|core| width.max(height) > core.max_dimension) {
-            self.active = None;
-            self.software_window = Some(window_addr);
+            if self.active.as_ref().is_some_and(|active| active.window == window_addr) {
+                self.active = None;
+            }
+            self.policy.use_software(window_addr);
             self.stats.record_failure("frame exceeds device texture limit");
             return false;
         }
@@ -339,7 +336,7 @@ impl Presenter {
                     true
                 }
                 Err(error) => {
-                    self.disabled = true;
+                    self.policy.disabled = true;
                     android_log::write(
                         LOG_ERROR,
                         &format!(
@@ -364,7 +361,7 @@ impl Presenter {
                     true
                 }
                 Err(error) => {
-                    self.software_window = Some(window_addr);
+                    self.policy.use_software(window_addr);
                     self.stats.record_failure(&format!(
                         "surface init failed for window {window_addr:#x}: {error}"
                     ));
@@ -405,7 +402,7 @@ impl Presenter {
                 // A failed story pass can still use the RGB8 pipeline, but
                 // this is the last GPU attempt before C++ locks the window.
                 self.active = None;
-                self.software_window = Some(window as usize);
+                self.policy.use_software(window as usize);
                 self.stats
                     .record_failure(&format!("present failed: {error}"));
                 0
@@ -620,9 +617,7 @@ impl Presenter {
 
     fn release(&mut self, window: *mut c_void) {
         let addr = window as usize;
-        if self.software_window == Some(addr) {
-            self.software_window = None;
-        }
+        self.policy.release(addr);
         if self
             .active
             .as_ref()
@@ -761,7 +756,7 @@ fn disable_after_panic(entry: &str) -> i32 {
     // Even driver teardown must not unwind through the C boundary.
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let mut state = lock_state();
-        state.disabled = true;
+        state.policy.disabled = true;
         let active = state.active.take();
         let core = state.core.take();
         android_log::write(LOG_ERROR, &format!("panic in {entry}; GPU presenter disabled"));

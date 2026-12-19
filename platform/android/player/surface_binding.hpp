@@ -1,7 +1,9 @@
 #pragma once
 
 #include "gpu_present.hpp"
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <utility>
 
@@ -52,4 +54,15 @@ private:
     Release release_;
     std::atomic_bool live_;
 };
+
+// AUTO, skip and choice gates may only inspect the first six fields. Mask
+// them too while a replacement surface has not accepted a frame. The
+// compositor still owns its pending DRAW and the previous clean image.
+inline std::array<std::int32_t,8> presented_plane_key(
+        const SurfaceBinding* surface,std::uint64_t posted_at,
+        const std::array<std::int32_t,6>& key) noexcept {
+    if (!surface || !surface->available() || !posted_at) return {};
+    return {key[0],key[1],key[2],key[3],key[4],key[5],
+            static_cast<std::int32_t>(posted_at),static_cast<std::int32_t>(posted_at>>32)};
+}
 }

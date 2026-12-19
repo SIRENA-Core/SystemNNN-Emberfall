@@ -62,6 +62,9 @@ pub fn link_anchor() {
 #[cfg(target_os = "android")]
 mod presenter;
 
+#[cfg(any(target_os = "android", test))]
+mod surface_policy;
+
 #[cfg(target_os = "android")]
 pub use presenter::{
     adapter_backend_ffi, present_frame_ffi, present_story_ffi, present_story_ops_ffi, readback_clean_ffi,
