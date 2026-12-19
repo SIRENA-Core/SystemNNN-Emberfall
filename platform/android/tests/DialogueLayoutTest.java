@@ -77,6 +77,24 @@ public final class DialogueLayoutTest {
         check(!click.pending()&&!click.needsSubmission()&&!click.take(second,8,1000,1001),
             "leaving story mode cancels any delayed input");
 
+        int[] unstamped=Arrays.copyOf(full,8);
+        check(!DialogueLayout.completeDialogue(unstamped,expected)&&
+            !DialogueLayout.completeDialogue(Arrays.copyOf(full,7),expected),
+            "a zero or truncated submission time must not fall back to legacy approval");
+        click.reset(first,7);
+        click.submitted(100,full,expected);
+        check(!click.displayed(first,7,99,150)&&!click.displayed(first,8,150,160)&&
+            click.displayed(first,7,120,150)&&!click.pending(),
+            "automatic playback also needs the completed texture on the same surface");
+        check(!click.needsRedraw(100,100_000_100L)&&click.needsRedraw(250,250_000_100L)&&
+            !click.displayed(first,7,0,250_000_101L),"a repaint request alone is not a frame");
+        click.redrawn(250_000_105L,0);
+        check(!click.displayed(first,7,0,250_000_105L)&&click.displayed(first,7,0,250_000_106L),
+            "foreign clocks need a post-redraw callback, even without a manual click");
+        check(!DialogueAdvance.textureSeen(100,Long.MAX_VALUE,120,0)&&
+            !DialogueAdvance.textureSeen(100,0,130,130)&&DialogueAdvance.textureSeen(100,0,140,130)&&
+            !DialogueAdvance.textureSeen(200,170,260,250)&&!DialogueAdvance.textureSeen(0,110,141,130),
+            "quick-load confirmation ignores a future timestamp or a stale callback");
         int[] completed=Arrays.copyOf(full,8);
         completed[6]=0x87654321;completed[7]=0x123456;
         long stamp=DialogueAdvance.submissionTime(completed);
@@ -99,6 +117,8 @@ public final class DialogueLayoutTest {
             check(!click.take(second,8,timestamp,110)&&click.needsRedraw(250,200)&&
                 !click.take(second,8,timestamp,110)&&!click.take(second,9,timestamp,210),
                 "foreign texture time bases cannot acknowledge stale callbacks or replacement surfaces");
+            check(!click.take(second,8,timestamp,202),"late callback before real repaint cannot count");
+            click.redrawn(205,timestamp);
             check(click.take(second,8,timestamp,210)&&!click.take(second,8,timestamp,220),
                 "a fresh post-redraw TextureView callback unblocks exactly one click");
         }

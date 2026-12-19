@@ -1,11 +1,11 @@
 package com.tyranor.runtime.systemnnn;
 
-/** Worker-owned manual input for one dialogue frame on one surface. */
+/** Worker-owned manual input for one line on one Surface generation. */
 final class DialogueAdvance<F> {
     enum Action { IGNORE, REVEAL, ADVANCE }
 
     private F line;
-    private long surface,submittedAt,requestedAt,redrawAt;
+    private long surface,submittedAt,requestedAt,redrawAt,textureAtRedraw;
     private boolean revealRequested,pending;
     private int x,y;
 
@@ -23,8 +23,8 @@ final class DialogueAdvance<F> {
 
     Action tap(F target,long binding,boolean completeAtTap,boolean completeNow,int x,int y,long now){
         if(target==null||line!=target||binding==0||surface!=binding||pending)return Action.IGNORE;
-        // A tap made while printing cannot turn into an advance while waiting
-        // on the worker. A distinct second tap can follow a manual reveal.
+        // A tap made while printing stays a reveal even if the worker
+        // finishes the line before processing it. A second tap is distinct.
         if(!completeNow||(!completeAtTap&&!revealRequested)){
             revealRequested=true;
             return Action.REVEAL;
@@ -40,31 +40,55 @@ final class DialogueAdvance<F> {
     boolean pending(){return pending;}
     int x(){return x;}
     int y(){return y;}
-
     boolean needsSubmission(){return line!=null&&submittedAt==0;}
     static long submissionTime(int[] key){
-        return key==null||key.length<8?0:((long)key[7]<<32)|(key[6]&0xffffffffL);
+        return key==null||key.length!=8?0:((long)key[7]<<32)|(key[6]&0xffffffffL);
     }
     void submitted(long timestamp,int[] presented,int[] expected){
         // Keep the first complete frame. A blinking cursor may publish newer
         // frames faster than the texture consumer catches up.
-        if(needsSubmission()&&timestamp>0&&DialogueLayout.completeDialogue(presented,expected))submittedAt=timestamp;
+        if(needsSubmission()&&timestamp>0&&DialogueLayout.completeDialogue(presented,expected)){
+            submittedAt=timestamp;
+            redrawAt=0;
+        }
+    }
+
+    boolean displayed(F target,long binding,long textureTimestamp,long callbackAt){
+        if(target!=line||binding!=surface||submittedAt==0)return false;
+        // A zero or foreign texture clock needs a new callback after the
+        // requested repaint. Elapsed time alone never consumes a click.
+        return textureSeen(submittedAt,textureTimestamp,callbackAt,redrawAt)||
+            (redrawAt>0&&callbackAt>redrawAt&&textureTimestamp==textureAtRedraw);
+    }
+
+    static boolean textureSeen(long submitted,long texture,long callback,long confirmedPost){
+        if(submitted<=0||callback<submitted)return false;
+        if(texture>=submitted&&texture<=callback)return true;
+        // A valid, slightly older buffer can still be in the queue. Only
+        // fall back to callback time for an unusable SurfaceTexture clock.
+        boolean foreign=texture<=0||texture>callback||submitted-texture>DialogueLayout.PLANE_GATE_TIMEOUT_MS*1_000_000L;
+        return foreign&&confirmedPost>0&&callback>confirmedPost;
+    }
+
+    void redrawn(long posted,long previousTexture){
+        if(redrawAt<0&&submittedAt>0&&posted>=submittedAt){
+            redrawAt=posted;
+            textureAtRedraw=previousTexture;
+        }
     }
 
     boolean take(F target,long binding,long textureTimestamp,long callbackAt){
-        if(!pending||target!=line||binding!=surface||submittedAt==0)return false;
-        // A driver may return zero or a different time base. A timeout alone
-        // cannot advance text: require a TextureView update after the repaint
-        // request and after the complete native submission on this surface.
-        boolean consumed=textureTimestamp>=submittedAt&&textureTimestamp<=callbackAt;
-        if(!consumed&&(redrawAt==0||callbackAt<=redrawAt||callbackAt<submittedAt))return false;
+        if(!pending||!displayed(target,binding,textureTimestamp,callbackAt))return false;
         pending=false;
         return true;
     }
 
     boolean needsRedraw(long now,long requestNanos){
-        if(!pending||redrawAt!=0||now-requestedAt<DialogueLayout.PLANE_GATE_TIMEOUT_MS)return false;
-        redrawAt=requestNanos;
+        if(redrawAt!=0)return false;
+        if(pending){
+            if(now-requestedAt<DialogueLayout.PLANE_GATE_TIMEOUT_MS)return false;
+        }else if(submittedAt==0||requestNanos-submittedAt<DialogueLayout.PLANE_GATE_TIMEOUT_MS*1_000_000L)return false;
+        redrawAt=-1; // A redraw request alone is not a successful post.
         return true;
     }
 }

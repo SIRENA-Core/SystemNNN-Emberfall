@@ -336,7 +336,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 if(child==dialoguePanel||child==choices)storyPlane.schedulePush();
             }
         };
-        stage.getViewTreeObserver().addOnPreDrawListener(()->{storyPlane.onPreDraw();return true;});
+        stage.getViewTreeObserver().addOnPreDrawListener(()->{storyPlane.flushPending();return true;});
         launchingGame=true;
         settingsPage=0;
         stage.setForeground(new ColorDrawable(Color.BLACK));
@@ -552,6 +552,9 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             }
         }
         updateVisibility(); updateStatus();
+        // The worker already needs this new key. Lay out the off-screen
+        // children now instead of waiting for a second display refresh.
+        if(changed&&(frame.showsDialogue()||frame.wait==NativeGame.CHOICE))storyPlane.flushPending();
         if(frame.wait==NativeGame.PLACE&&gamePanel==null&&preparingPanel==null)showPlace(null);
     }
     @Override public void style(DialogueStyle style) {runOnUiThread(() -> {dialogueStyle=style;if(dialoguePanel!=null){dialoguePanel.style(style);reserveCommandSpace();storyPlane.schedulePush();}});}
@@ -612,8 +615,13 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     @Override public void quickNotice(int number,int frameMs){runOnUiThread(()->{
         if(quickNoticeView!=null&&titlePanel==null&&panelsOpen==0&&!uiHidden)quickNoticeView.show(number,frameMs);
     });}
-    @Override public void quickLoadNotice(int number,int frameMs,long generation,long submittedAt){
-        runOnUiThread(()->storyPlane.afterTextureUpdate(generation,submittedAt,()->quickNotice(number,frameMs)));
+    @Override public void quickLoadNotice(GameRunner owner,int number,int frameMs,long generation,long binding,long submittedAt){
+        runOnUiThread(()->{
+            if(!foreground||owner!=runner||!owner.acceptsNotice(generation,binding))return;
+            storyPlane.afterTextureUpdate(generation,submittedAt,()->{
+                if(foreground&&owner==runner&&owner.acceptsNotice(generation,binding))quickNotice(number,frameMs);
+            });
+        });
     }
     @Override public void mode(boolean automatic,boolean skipping) {runOnUiThread(() -> {
         autoMode=automatic;skipMode=skipping;
@@ -626,6 +634,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         boolean printing=count<total;
         if(typing!=printing){typing=printing;updateVisibility();}
         else storyPlane.schedulePush();
+        if(!printing)storyPlane.flushPending();
     });}
     @Override public void parameters(int[] display,int[] auxiliary){runOnUiThread(()->{
         pendingDisplay=display;pendingAuxiliary=auxiliary;ui.removeCallbacks(syncRuntimeDisplay);ui.post(syncRuntimeDisplay);
@@ -667,7 +676,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if(currentFrame!=null && currentFrame.wait==NativeGame.END){showMenu();return;}
         runner.input(currentFrame,lastX,lastY,0);
     }
-    private void hideUi() {if(runner==null)return;runner.auto(false);runner.skip(false);if(quickNoticeView!=null)quickNoticeView.clear();uiHidden=true;updateVisibility();}
+    private void hideUi() {if(runner==null)return;runner.hideDialogue();if(quickNoticeView!=null)quickNoticeView.clear();uiHidden=true;updateVisibility();}
     private boolean panelActionReady(){
         return runner!=null&&preparingPanel==null&&!returningToTitle&&gamePanel!=null&&
             gamePanel.activeFrameReady()&&!gamePanel.openingRunning()&&!gamePanel.controlsBusy();
@@ -1314,7 +1323,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         private Canvas canvas;
         private Bitmap floatingBitmap;
         private Canvas floatingCanvas;
-        private long textureTimestamp,noticeTimestamp;
+        private long textureTimestamp,textureCallbackAt,noticeTimestamp;
         private Runnable pendingLoadNotice;
         private boolean dirty,scheduled;
         private int rasterFailures;
@@ -1322,7 +1331,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         private final Runnable retryRaster=this::schedulePush;
         private final Runnable animationFlush=()->{
             scheduled=false;
-            if(!isDestroyed()&&!isFinishing())pushNow();
+            flushPending();
         };
 
         void frame(GameRunner.Frame next){
@@ -1341,10 +1350,14 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 schedulePush();
             }
         }
-        void textureReset(){textureTimestamp=0;}
+        void textureReset(){
+            textureTimestamp=textureCallbackAt=0;
+            pendingLoadNotice=null;
+        }
         void textureUpdated(long timestamp){
             textureTimestamp=timestamp;
-            if(pendingLoadNotice!=null&&timestamp>=noticeTimestamp){
+            textureCallbackAt=System.nanoTime();
+            if(foreground&&pendingLoadNotice!=null&&DialogueAdvance.textureSeen(noticeTimestamp,timestamp,textureCallbackAt,noticeTimestamp)){
                 Runnable notice=pendingLoadNotice;
                 pendingLoadNotice=null;
                 notice.run();
@@ -1353,18 +1366,29 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         void afterTextureUpdate(long generation,long timestamp,Runnable notice){
             onTokenAvailable();
             if(token==null||!token.acceptsFrame(generation)||isDestroyed()||isFinishing())return;
-            if(textureTimestamp>=timestamp)notice.run();
+            // The worker only sends this notice after a successful forced
+            // post on this Surface. Its callback may already have arrived.
+            if(DialogueAdvance.textureSeen(timestamp,textureTimestamp,textureCallbackAt,timestamp))notice.run();
             else{noticeTimestamp=timestamp;pendingLoadNotice=notice;}
         }
         void schedulePush(){
             dirty=true;
-            if(scheduled||stage==null||isDestroyed()||isFinishing())return;
+            if(scheduled||!foreground||stage==null||isDestroyed()||isFinishing())return;
             scheduled=true;
             if(stage.isAttachedToWindow())stage.postOnAnimation(animationFlush);
             else ui.post(animationFlush);
         }
-        void onPreDraw(){
-            if(dirty&&!isDestroyed()&&!isFinishing())pushNow();
+        void flushPending(){
+            // Pre-draw, first content and the animation callback can race for
+            // the same invalidation. Only the first one needs to rasterize.
+            if(dirty&&foreground&&!isDestroyed()&&!isFinishing())pushNow();
+        }
+        void pause(){
+            pendingLoadNotice=null;
+            if(stage!=null)stage.removeCallbacks(animationFlush);
+            ui.removeCallbacks(animationFlush);
+            ui.removeCallbacks(retryRaster);
+            scheduled=false;
         }
         void flushForCapture(){
             if(isDestroyed()||isFinishing())return;
@@ -1379,9 +1403,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             if(token!=null)NativeGame.pushMessagePlane(token.value(),null,new int[6],false);
         }
         void release(){
-            if(stage!=null)stage.removeCallbacks(animationFlush);
-            ui.removeCallbacks(animationFlush);
-            ui.removeCallbacks(retryRaster);
+            pause();
             if(token!=null)token.close();
             pendingLoadNotice=null;textureReset();
             token=null;owner=null;frame=null;bitmap=null;canvas=null;floatingBitmap=null;floatingCanvas=null;dirty=false;scheduled=false;
@@ -2264,11 +2286,11 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if(gamePanel!=null)gamePanel.uiActive(moviePlayback==null&&movieErrorPanel==null);
         statusActive(true);
         if(permissionPending) {permissionPending=false; inspectAccess();}
-        if(runner!=null) runner.active(true);
+        if(runner!=null){runner.active(true);storyPlane.schedulePush();}
         if(moviePlayback!=null)moviePlayback.resume();
         if(movieErrorPanel!=null)movieErrorPanel.uiActive(true);
     }
-    @Override protected void onPause() {foreground=false;hideDebugOverlay();clearCtrlSkip();if(gamePanel!=null)gamePanel.uiActive(false);statusActive(false); if(runner!=null) runner.active(false);
+    @Override protected void onPause() {foreground=false;storyPlane.pause();hideDebugOverlay();clearCtrlSkip();if(gamePanel!=null)gamePanel.uiActive(false);statusActive(false); if(runner!=null) runner.active(false);
         if(moviePlayback!=null)moviePlayback.pause();
         if(movieErrorPanel!=null)movieErrorPanel.uiActive(false);super.onPause();}
     @Override protected void onDestroy() {

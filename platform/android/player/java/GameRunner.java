@@ -163,7 +163,7 @@ final class GameRunner {
         void slotsChanged();
         void quickSlot(boolean available);
         void quickNotice(int number,int frameMs);
-        void quickLoadNotice(int number,int frameMs,long generation,long submittedAt);
+        void quickLoadNotice(GameRunner owner,int number,int frameMs,long generation,long binding,long submittedAt);
         void backlog(List<BacklogLine> lines);
         void gallery(GalleryCatalog.Page page,long request);
         void spectrum(int[] bands);
@@ -234,16 +234,17 @@ final class GameRunner {
     private PlayerSettings settings;
     private int shownWait=-1,shownWord=-1,shownLine=-1,x,y;
     private long handle,deadline,lastTickAt,planeEnteredAt;
-    private volatile long sessionGeneration;
+    private volatile long sessionGeneration,surfaceGeneration;
     private boolean quickLoadFramePending;
     private boolean planeGateTimeoutLogged;
     private final Object surfaceOwner=new Object();
     private volatile long surfaceBinding;
-    private long boundDebugSurface;
+    private long boundSurfaceGeneration;
     private boolean active,menuOpen,failed,onTitle,autoMode,skipMode;
     private volatile boolean textDone;
     private volatile long textureTimestamp,textureCallbackAt;
     private volatile int[] rasterizedDialogue;
+    private int[] lastDrawnKey; // main thread only
     private final DialogueAdvance<Frame> manualAdvance=new DialogueAdvance<>();
     private int visibleText=-1;
     private DeviceAudio audio;
@@ -1043,7 +1044,7 @@ final class GameRunner {
         long old;
         synchronized(surfaceOwner){
             if(closing&&binding!=0)old=binding;
-            else{old=surfaceBinding;surfaceBinding=binding;}
+            else{old=surfaceBinding;surfaceBinding=binding;surfaceGeneration++;}
         }
         if(old!=0){
             NativeGame.deactivateSurface(old);
@@ -1056,22 +1057,38 @@ final class GameRunner {
             if(!allowAttach&&surfaceBinding!=0)return;
             // Only copy ownership under this monitor. Drawing can block on buffers.
             NativeGame.bindSurface(handle,surfaceBinding);
-            boundDebugSurface=surfaceBinding;
+            boundSurfaceGeneration=surfaceBinding==0?0:surfaceGeneration;
         }
         NativeGame.presentSurface(handle);
-        observeDialogueSubmission();
+    }
+    boolean acceptsNotice(long generation,long binding){
+        return !closing&&foreground&&generation==sessionGeneration&&binding!=0&&binding==surfaceGeneration&&surfaceBinding!=0;
     }
     void textureUpdated(long timestamp){
         textureTimestamp=timestamp;
         textureCallbackAt=System.nanoTime();
     }
     void dialogueRaster(Frame target,int[] key){
-        // Identity is unique to a UI frame, even when two saves share the same line.
-        rasterizedDialogue=(key[5]&DialogueLayout.PLANE_TEXT_COMPLETE)!=0?target.planeKey:null;
+        // Only wake the worker on first content or completion. Animated
+        // portraits and cursor updates remain coalesced with ordinary ticks.
+        boolean complete=(key[5]&DialogueLayout.PLANE_TEXT_COMPLETE)!=0;
+        boolean notify=lastDrawnKey!=target.planeKey||complete&&rasterizedDialogue!=target.planeKey;
+        lastDrawnKey=target.planeKey;
+        rasterizedDialogue=complete?target.planeKey:null;
+        if(!notify||!foreground||closing)return;
+        long binding=surfaceGeneration;
+        tasks.post(()->{
+            if(target!=current||binding!=surfaceGeneration||binding!=boundSurfaceGeneration||
+                !foreground||closing||onTitle||menuOpen||quickLoadFramePending||!playing())return;
+            // Repaint without executing script, consuming time or forcing
+            // another upload if the tick already submitted this revision.
+            try{NativeGame.presentSurface(handle);}
+            catch(RuntimeException e){broken(e);}
+        });
     }
     void windowFocused(){tasks.post(()->{if((playing()||movieError!=null&&!failed)&&audio!=null)audio.requestFocus();});}
     boolean acceptsDebugFrame(long generation,long binding){
-        return debugMode&&foreground&&!closing&&generation==sessionGeneration&&binding!=0&&binding==surfaceBinding;
+        return debugMode&&foreground&&!closing&&generation==sessionGeneration&&surfaceBinding!=0&&binding!=0&&binding==surfaceGeneration;
     }
     private void startDebugTicker(){
         if(!debugMode||!active||!foreground||closing||failed)return;
@@ -1083,13 +1100,13 @@ final class GameRunner {
     private final Runnable debugTicker=new Runnable(){
         @Override public void run(){
             if(!debugMode||!active||!foreground||closing||failed)return;
-            if(handle!=0&&acceptsDebugFrame(sessionGeneration,boundDebugSurface)){
+            if(handle!=0&&acceptsDebugFrame(sessionGeneration,boundSurfaceGeneration)){
                 try{
                     Object[] sample=NativeGame.debugSnapshot(handle);
                     if(sample!=null&&sample.length>=3&&sample[0] instanceof int[]&&
                         sample[1] instanceof byte[]&&sample[2] instanceof byte[]){
                         int[] render=sample.length>4&&sample[4] instanceof int[]?(int[])sample[4]:null;
-                        ui.debugFrame(GameRunner.this,sessionGeneration,boundDebugSurface,(int[])sample[0],render,
+                        ui.debugFrame(GameRunner.this,sessionGeneration,boundSurfaceGeneration,(int[])sample[0],render,
                             decode((byte[])sample[1]),decode((byte[])sample[2]));
                     }
                 }catch(RuntimeException|LinkageError unavailable){
@@ -1294,41 +1311,65 @@ final class GameRunner {
     });}
     private boolean canAdvanceCurrentPlane(String source){
         if(onTitle||current==null)return true;
+        if(!foreground||closing||boundSurfaceGeneration==0||boundSurfaceGeneration!=surfaceGeneration)return false;
         long elapsed=Math.max(0L,SystemClock.uptimeMillis()-planeEnteredAt);
         int[] presented=NativeGame.presentedPlaneKey(handle);
         int gate=DialogueLayout.evaluatePlaneGate(presented,current.planeKey,surfaceBinding!=0,active,menuOpen,elapsed);
         if(gate==DialogueLayout.GATE_TIMED_OUT&&!planeGateTimeoutLogged){
             planeGateTimeoutLogged=true;
+            if(current.wait==NativeGame.DIALOGUE&&textDone)
+                ui.text(current,visibleText,current.displayBody.glyphCount,0,0);
             Log.w("SystemNNN","R2 plane gate timeout after "+elapsed+"ms on "+source+" line="+current.line+" word="+current.word);
         }
-        return gate==DialogueLayout.GATE_MATCHED||gate==DialogueLayout.GATE_BYPASSED;
+        if(gate!=DialogueLayout.GATE_MATCHED)return false;
+        if(current.wait!=NativeGame.DIALOGUE)return true;
+        return dialogueDisplayed(presented,false);
     }
     private void resetManualAdvance(){
-        manualAdvance.reset(current!=null&&!onTitle&&current.wait==NativeGame.DIALOGUE?current:null,surfaceBinding);
+        manualAdvance.reset(current!=null&&!onTitle&&current.wait==NativeGame.DIALOGUE?current:null,surfaceGeneration);
     }
-    private void observeDialogueSubmission(){
-        // Do not query JNI on every tick while the UI is printing or hidden.
-        if(current==null||!textDone||menuOpen||meta[0]!=NativeGame.DIALOGUE||!manualAdvance.needsSubmission()||
-            rasterizedDialogue!=current.planeKey)return;
-        int[] presented=NativeGame.presentedPlaneKey(handle);
-        manualAdvance.submitted(DialogueAdvance.submissionTime(presented),presented,current.planeKey);
-    }
-    private boolean takeManualAdvance(){
-        if(!manualAdvance.pending()||!foreground||closing||!textDone)return false;
-        if(rasterizedDialogue==current.planeKey&&manualAdvance.take(current,surfaceBinding,textureTimestamp,textureCallbackAt)){
-            if(!NativeGame.requestAdvance(handle)){publishText();return false;}
-            x=manualAdvance.x();y=manualAdvance.y();
-            return true;
+    private boolean dialogueDisplayed(int[] presented,boolean click){
+        if(rasterizedDialogue==current.planeKey){
+            if(manualAdvance.needsSubmission()){
+                if(presented==null)presented=NativeGame.presentedPlaneKey(handle);
+                long stamp=DialogueAdvance.submissionTime(presented);
+                if(presented!=null&&presented.length==6&&DialogueLayout.completeDialogue(presented,current.planeKey)){
+                    // Legacy keys have no timestamp. Submit once on demand
+                    // and verify the frame actually queued on this Surface.
+                    try{stamp=NativeGame.presentStoryFrame(handle);}
+                    catch(RuntimeException e){broken(e);return false;}
+                    if(stamp<=0)return false;
+                    presented=NativeGame.presentedPlaneKey(handle);
+                }
+                manualAdvance.submitted(stamp,presented,current.planeKey);
+            }
+            if(click?manualAdvance.take(current,surfaceGeneration,textureTimestamp,textureCallbackAt):
+                manualAdvance.displayed(current,surfaceGeneration,textureTimestamp,textureCallbackAt))return true;
         }
         if(manualAdvance.needsRedraw(SystemClock.uptimeMillis(),System.nanoTime())){
-            Log.w("SystemNNN","Dialogue click still waiting for a complete frame, repainting line="+current.line);
-            ui.text(current,visibleText,current.displayBody.glyphCount,0,0);
+            if(manualAdvance.needsSubmission()||rasterizedDialogue!=current.planeKey){
+                ui.text(current,visibleText,current.displayBody.glyphCount,0,0);
+            }else{
+                long previous=textureTimestamp;
+                try{
+                    long posted=NativeGame.presentStoryFrame(handle);
+                    if(posted>0&&DialogueLayout.completeDialogue(NativeGame.presentedPlaneKey(handle),current.planeKey))
+                        manualAdvance.redrawn(posted,previous);
+                }catch(RuntimeException e){broken(e);}
+            }
         }
         return false;
     }
+    private boolean takeManualAdvance(){
+        if(!manualAdvance.pending()||!foreground||closing||!textDone||current==null||
+            boundSurfaceGeneration==0||boundSurfaceGeneration!=surfaceGeneration||!dialogueDisplayed(null,true))return false;
+        if(!NativeGame.requestAdvance(handle)){publishText();return false;}
+        x=manualAdvance.x();y=manualAdvance.y();
+        return true;
+    }
     void input(Frame frame,int atX,int atY,int choice){
         boolean completeAtTap=textDone;
-        long binding=surfaceBinding;
+        long binding=surfaceGeneration;
         tasks.post(()->inputOnWorker(frame,atX,atY,choice,completeAtTap,binding));
     }
     private void inputOnWorker(Frame frame,int atX,int atY,int choice,boolean completeAtTap,long binding){
@@ -1338,7 +1379,7 @@ final class GameRunner {
         if(onTitle||menuOpen||quickLoadFramePending||!playing()||meta[0]==NativeGame.MODAL||
             (choice==0&&meta[0]==NativeGame.CHOICE)||(choice>0&&meta[0]!=NativeGame.CHOICE))return;
         if(choice==0&&(frame.wait==NativeGame.DIALOGUE||meta[0]==NativeGame.DIALOGUE)&&
-            ((frame!=current&&!frame.sameDialogue(current))||binding!=surfaceBinding||!foreground||closing||manualAdvance.pending()))return;
+            ((frame!=current&&!frame.sameDialogue(current))||binding!=surfaceGeneration||binding!=boundSurfaceGeneration||!foreground||closing||manualAdvance.pending()))return;
         if(choice==0)setModes(false,false);
         if(choice==0&&(meta[0]==NativeGame.DRAW||meta[0]==NativeGame.OVERLAP)&&!NativeGame.requestAdvance(handle))return;
         if(choice>0&&!canAdvanceCurrentPlane("choice")){
@@ -1528,6 +1569,12 @@ final class GameRunner {
         shownWait=-1;step(0,false,0);
         return failed?rejectedModal():new ModalUpdate(2,meta[0],0,current==null?null:current.modal);
     }
+    void hideDialogue(){
+        tasks.post(()->{
+            resetManualAdvance();
+            setModes(false,false);
+        });
+    }
     void auto(boolean enabled){tasks.post(() -> setModes(enabled&&!onTitle&&meta[0]!=NativeGame.CHOICE,false));}
     void skip(boolean enabled){tasks.post(() -> {
         setModes(false,enabled&&!onTitle&&meta[0]!=NativeGame.CHOICE);
@@ -1548,7 +1595,10 @@ final class GameRunner {
     });}
     private void setModes(boolean auto,boolean skip){
         if(auto||skip)resetManualAdvance();
-        autoMode=auto;skipMode=skip;if(handle!=0)NativeGame.setSkip(handle,skip);ui.mode(auto,skip);
+        boolean changed=autoMode!=auto||skipMode!=skip;
+        autoMode=auto;skipMode=skip;
+        if(handle!=0)NativeGame.setSkip(handle,skip);
+        if(changed)ui.mode(auto,skip);
         if(handle!=0)NativeGame.setParameters(handle,new int[]{6,auto?1:0});
     }
     private void syncModes(){
@@ -2160,13 +2210,13 @@ final class GameRunner {
         if(quickLoadFramePending){
             // The restored choice timer and text reveal begin once a complete frame is queued.
             try{
+                long binding=boundSurfaceGeneration;
                 long submittedAt=NativeGame.presentStoryFrame(handle);
-                if(submittedAt>0){
-                    observeDialogueSubmission();
+                if(submittedAt>0&&binding!=0&&binding==surfaceGeneration){
                     quickLoadFramePending=false;
                     startFrameClock();
                     int notice=quickNoticeNumber(false);
-                    if(notice>0)ui.quickLoadNotice(notice,meta[5],sessionGeneration,submittedAt);
+                    if(notice>0)ui.quickLoadNotice(GameRunner.this,notice,meta[5],sessionGeneration,binding,submittedAt);
                 }
             }catch(RuntimeException e){broken(e);return;}
             tasks.postDelayed(this,period);
@@ -2187,6 +2237,7 @@ final class GameRunner {
             else if(skipping)advance=dialogue?textDone&&canAdvanceCurrentPlane("skip"):
                 meta[0]==NativeGame.DRAW||meta[0]==NativeGame.OVERLAP;
             else if(dialogue)advance=autoReady&&canAdvanceCurrentPlane("auto");
+            if(failed)return;
         }
         if(onTitle){
             long late=Math.max(0,nowTick-deadline);
@@ -2243,7 +2294,6 @@ final class GameRunner {
             if(onTitle)NativeGame.tick(handle,ms,x,y,advance,choice,false,meta);
             else{
                 NativeGame.tickStory(handle,ms,x,y,advance,choice,meta,null);
-                if(!advance)observeDialogueSubmission();
             }
             if(!onTitle&&meta[NativeGame.TICK_EXECUTED]==0){
                 syncModes();updateUi();startFrameClock();
@@ -2543,7 +2593,7 @@ final class GameRunner {
         planeEnteredAt=SystemClock.uptimeMillis();
         planeGateTimeoutLogged=false;
         boolean sameDialogue=current.sameDialogue(previousFrame);
-        if(sameDialogue)manualAdvance.refresh(previousFrame,current,surfaceBinding);
+        if(sameDialogue)manualAdvance.refresh(previousFrame,current,surfaceGeneration);
         else resetManualAdvance();
         textDone=false;visibleText=0;
         if(shownWait==NativeGame.DIALOGUE){
