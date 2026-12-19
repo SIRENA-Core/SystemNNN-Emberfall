@@ -72,3 +72,25 @@ GPU/日志摘录（EmberfallGpu）：
 
 ## 6. 收尾
 Phase 8 第一批完成：p5 真机验收矩阵基线走查、特效 52/9/65/61 与 77/125/126 两批 GPU 迁移（门禁与只读审查通过）、首批新 APK `-rust-p8` 真机同签名安装验证（`failures=0`、`scene_legacy` 方向性下降）。Phase 8 剩余项（完整真机矩阵、更多特效族、单包/发布链收尾）按计划后续继续。
+
+## 7. Android 剧情渲染与手动推进复测（2026-12-19）
+
+本节是独立版 Rust 构建的本地结果。第 5 节记录的是前一批进度。Android 默认构建仍为 C++，启用 GPU 时指定 `--native rust`，引擎代码基于 `4aa91a6`。
+
+- 逐字显示时点击补完当前句。下一次推进请求和当前句、窗口绑定，收到完整文本的实际提交及 TextureView 消费确认后只执行一次。切窗口、读档和离开剧情会清除旧的请求。时钟异常时等待重绘后的纹理回调。
+- 启用图层效果、96 种 wipe、无文字的 DRAW、长文本背景、末槽特效与已保存画面的合成。浮动控件不写入干净画面。普通 GET 抓本层截止的场景，末槽 GET 包含当帧对白。转场起图与缩略图只采用成功提交的状态。新指令协议使用 ABI 2，保留 ABI 1 的独立导出。
+- C++ 继续管理脚本和动画状态，并为 105、140 等提供精确坐标或权重。Java 负责文本光栅化。同一遍绘制中 GET 后立即读回、特殊裁剪、超限输入和不支持所需能力的设备会走软件路径。通用回退不依赖游戏名称。
+- 主机通过 22 项 CTest、独立运行的 221 项场景测试，Rust GPU 包通过 32 项测试。使用软件 Vulkan 和项目 C++ 渲染器对照，96 种转场 672 组、103 个已登记的特效编号相关场景 288 组，样本 RGB 字节相同。
+- MuMu 6.8.14.0、Android 15、NVIDIA Vulkan。在 11 套本地安装（10 部游戏，《死终》简繁分别计算）中，各从新游戏进入正文。共 197 条记录的脚本路径、行号、指令位置与基线一致。剧情 GPU 合成中的 CPU 预绘帧从基线的 8,309 / 15,659 降到 0 / 11,292。另有 2,808 帧整图上传。统计按每进程最后一次日志采样，停留时长与输入节奏有差异。没有提交失败或等待推进重绘，104 次 UI 迟到时继续显示上一完整帧。
+- 《死终》简体第 1 至 26 句连续触摸时，0.51 秒间隔达到相同位置的点击次数从 44 次变为 41 次，1.5 秒间隔两版均为 27 次。繁体版使用原生 QS、QL 验证快存读回，脚本指令位置 533 → 734 → 533，随后推进到 544。快存和读回后的场景、对白采样区 RGB 相同。
+- 本次未覆盖 Android 真机、GLES 实机降级、TYN 集成包及全路线。模拟器记录不能用于推断手机帧率或功耗。
+
+在仓库根目录执行以下命令可以复测两个逐像素对照矩阵。先准备支持 wgpu 的设备或软件 Vulkan。未传入两个参考工具路径时，常规 Cargo 测试不会运行 C++ 对照矩阵。
+
+```sh
+cmake -S platform/render -B build/gpu-reference -DBUILD_TESTING=ON
+cmake --build build/gpu-reference --target emberfall-effect-reference emberfall-wipe-reference
+EMBERFALL_EFFECT_REFERENCE="$PWD/build/gpu-reference/emberfall-effect-reference" \
+EMBERFALL_WIPE_REFERENCE="$PWD/build/gpu-reference/emberfall-wipe-reference" \
+cargo test --locked -p emberfall-gpu --lib -- --nocapture
+```
