@@ -4,7 +4,7 @@
 
 # SystemNNN-Emberfall
 
-面向 Android 的 SystemNNN 引擎移植，让手机运行使用 SystemNNN 制作的视觉小说。支持独立 APK，也可作为 Tyranor-Next 的内置引擎。
+面向 Android 的 SystemNNN 引擎移植，让手机运行使用 SystemNNN 制作的视觉小说。独立 APK 可以直接打开，也可以作为 Tyranor-Next 的第三方模块启动。另支持内置引擎接入。
 
 **移植作者：[PorisRora](https://github.com/PorisRora)**
 
@@ -12,7 +12,7 @@
 - 按游戏自身配置呈现标题、对话、菜单、存读档和鉴赏界面。
 - 支持触屏操作、自动播放、已读快进、历史回看。剧情正文可选 60%、85%、100% 和 115%，默认 85%。
 - 存档保存在游戏目录的 `sav` 中，使用原版槽位并自动生成台词摘要。标题的读取按钮按游戏配置判断无存档时是否禁用。
-- 游戏存档格式首次解析后保存在 `init2` 或 `init` 的 `emberfall-system.cfg`；TYN 单游戏引擎设置可查看并手动重新生成。
+- 游戏存档格式首次解析后保存在 `init2` 或 `init` 的 `emberfall-system.cfg`。TYN 内置版可在引擎设置中查看并重新生成，独立 APK 可在 EXT 解析失败时重新生成。
 
 ## 下载与使用
 
