@@ -30,7 +30,7 @@ export ANDROID_SDK_ROOT="$HOME/Library/Android/sdk"   # Linux 按实际路径
 export JAVA_HOME="$(/usr/libexec/java_home -v 17)"    # Linux 直接用 JDK 17 路径
 export EMBERFALL_SIGN_PASSWORD='<本地口令>'
 
-# C++ 基线（默认 shared FFmpeg，输出 build/tyranor/SystemNNN-Emberfall-0.8.1-arm64.apk）
+# C++ 基线（默认 shared FFmpeg，输出 build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk）
 python3 platform/android/build_player.py
 
 # Rust 胶水层 + wgpu 呈现（cargo-ndk 产 libsystemnnn.so，输出 ...-rust-arm64.apk）
@@ -41,7 +41,7 @@ python3 platform/android/build_player.py --movie-codec-linkage static
 python3 platform/android/build_player.py --native rust --movie-codec-linkage static
 
 # 自定义 APK 输出路径
-python3 platform/android/build_player.py --native rust --output build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
+python3 platform/android/build_player.py --native rust --output build/tyranor/Emberfall-local-arm64.apk
 ```
 
 `--native rust` 默认使用 FFmpeg 共享库。加上 `--movie-codec-linkage static` 生成 `...-rust-single-arm64.apk`，与分离版使用不同的原生构建目录。脚本对 Rust cdylib 执行 `llvm-objcopy --strip-unneeded`，APK 校验包含 `apksigner verify` 与 `zipalign -c -P 16 4`。
@@ -58,7 +58,7 @@ $env:EMBERFALL_SIGN_PASSWORD = '<本地口令>'
 python platform/android/build_player.py
 ```
 
-脚本默认使用 Ubuntu WSL 发行版，可通过 `SYSTEMNNN_WSL_DISTRO` 指定其他发行版。首次构建会下载 FFmpeg 源码并交叉编译。默认输出为 `build/tyranor/SystemNNN-Emberfall-0.8.1-arm64.apk`。加上 `--movie-codec-linkage static` 可在本地生成供提取单个 `.so` 使用的 `build/tyranor/SystemNNN-Emberfall-0.8.1-single-arm64.apk`。构建脚本使用本地调试密钥，覆盖安装要求新旧 APK 证书一致。`--native rust` 需要非 Windows 宿主的 cargo-ndk 工具链。
+脚本默认使用 Ubuntu WSL 发行版，可通过 `SYSTEMNNN_WSL_DISTRO` 指定其他发行版。首次构建会下载 FFmpeg 源码并交叉编译。默认输出为 `build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk`。加上 `--movie-codec-linkage static` 可在本地生成供提取单个 `.so` 使用的 `build/tyranor/SystemNNN-Emberfall-0.9.1-single-arm64.apk`。构建脚本使用本地调试密钥，覆盖安装要求新旧 APK 证书一致。`--native rust` 需要非 Windows 宿主的 cargo-ndk 工具链。
 
 ### FFmpeg 本地编译与校验
 
@@ -84,7 +84,7 @@ cmake -S platform/scene -B build/scene-host-debug -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/scene-host-debug --parallel 4
 (cd build/scene-host-debug && ctest --output-on-failure)
 
-python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
+python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
 ```
 
 `package_tyn.py` 现在复用 `build_player.py` 的 SDK/JDK/build-tools 探测，`--apk` 可指定任意已签名 ARM64 APK；`--layout split` 校验 `lib/` 恰为 `libsystemnnn.so` + 五个 FFmpeg 共享库，`--layout single` 校验单库。导出包内 `source/` 包含 Rust 工作区（`Cargo.toml`、`Cargo.lock`、`crates/`、`.cargo/`、`rust-toolchain.toml`、`deny.toml`）与 `docs/`。旧 APK 若不含 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成。

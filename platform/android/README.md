@@ -1,6 +1,6 @@
 # SystemNNN-Emberfall
 
-当前源码版本为 **0.8.1（versionCode 85）**，要求 Android 8.0 及以上、ARM64。独立安装包的默认构建路径为 `build/tyranor/SystemNNN-Emberfall-0.8.1-arm64.apk`。
+当前源码版本为 **0.9.1（versionCode 86）**，要求 Android 8.0 及以上、ARM64。独立安装包的默认构建路径为 `build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk`。
 
 当前 Android 原生库 `libsystemnnn.so` 可由 Rust cdylib 产出（`--native rust` 构建 `...-rust-arm64.apk`）：JNI 符号表与 Java 声明保持不变，wgpu 负责呈现及图层/消息平面合成，能力不足或初始化失败时自动回退软件渲染路径。构建依赖与 macOS/Linux 原生命令见 [BUILDING.md](BUILDING.md)；Rust 第三方依赖许可见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 与 APK 内 `assets/licenses/rust-licenses.txt`。
 

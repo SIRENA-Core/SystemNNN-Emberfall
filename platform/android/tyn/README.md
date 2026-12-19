@@ -28,13 +28,13 @@ Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运�
 ```powershell
 python platform/android/package_tyn.py
 python platform/android/package_tyn.py --layout single
-python platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
+python platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
 ```
 
 macOS/Linux：
 
 ```sh
-python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-p5-arm64.apk
+python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
 ```
 
 第一条命令从正式分离 APK 导出 `split-so`，第二条从 `*-single-arm64.apk` 导出 `single-so`；`--apk` 可直接指定某次签名的 Rust APK。每套都在 `build/tyranor/` 生成同名的 `SystemNNN-Emberfall-<版本>-<布局>-so-tyn-integration` 目录及 ZIP。导出会验证 APK 的签名和版本、编译 Java 副本并检查 JNI 符号。旧 APK 若未内嵌 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成后再打包。
@@ -43,7 +43,7 @@ python3 platform/android/package_tyn.py --layout split --apk build/tyranor/Syste
 
 ```sh
 python3 platform/android/build_player.py --native rust --movie-codec-linkage static
-python3 platform/android/package_tyn.py --layout single --apk build/tyranor/SystemNNN-Emberfall-0.8.1-rust-single-arm64.apk
+python3 platform/android/package_tyn.py --layout single --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-single-arm64.apk
 ```
 
 导出包用于核对 JNI 和依赖。更新已接入的 TYN 时保留宿主的启动、存档和运行库加载逻辑，按宿主规范登记可公开复建的源码版本和运行库校验值。[Android 构建说明](https://github.com/PorisRora/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
