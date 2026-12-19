@@ -4864,6 +4864,8 @@ int main(){
         scene::InputState click;click.advance=true;
         require(game.step_frame(0,click).wait==scene::Wait::Draw && game.state().remaining_frames==draw_frames,
             "short DRAW not reached");
+        require(compositor.waiting_for_draw(game),
+            "a deferred first presentation consumed the short DRAW before its frame slot");
         require(compositor.present(game,false,true,submit)==Outcome::SkippedPending && compositor.waiting_for_draw(game),
             "old Dialogue plane must not authorize the retained DRAW timer");
         const Bytes current{0,0,200,255};

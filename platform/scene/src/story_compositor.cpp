@@ -113,7 +113,11 @@ void StoryCompositor::reset_present_state() noexcept {
 }
 
 bool StoryCompositor::waiting_for_draw(const GameSession& game) const {
-    return pending_retry_ && mailbox_->attached() && game.state().wait==Wait::Draw && game.needs_message_plane();
+    if (game.state().wait!=Wait::Draw || !game.needs_message_plane() || !mailbox_->attached()) return false;
+    // A capped renderer may not have tried the first DRAW yet. Its timer
+    // cannot consume a frame using the preceding PRINT's acknowledgement.
+    return pending_retry_ || !presented_with_plane_ ||
+           !scene_plane_key_matches(presented_key_,game.expected_plane_key());
 }
 
 StoryCompositor::PresentOutcome StoryCompositor::present(GameSession& game,bool force_repaint,bool story_mode,
