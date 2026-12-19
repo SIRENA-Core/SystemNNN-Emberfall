@@ -1,0 +1,14 @@
+<resources>
+    <string name="systemnnn_debug_mode">Debug mode</string>
+    <string-array name="systemnnn_debug_lines">
+        <item>%1$s @%2$d · %3$s · mode %4$d · %5$d ms</item>
+        <item>%1$d×%2$d · Layers %3$d/%4$d · Limit %5$d</item>
+        <item>Save %1$d · %2$s · Write %3$d B / read %4$s</item>
+        <item>BGM %1$s · Voice %2$d · SE %3$d · Warnings %4$d</item>
+        <item>%1$s · %2$d frames · Mean submit %3$.2f ms · Failed %4$d</item>
+        <item>Scene GPU %1$d / CPU→GPU %2$d · Upload %3$d · Wait %4$d</item>
+        <item>Files</item>
+        <item>Save</item>
+        <item>EXE</item>
+    </string-array>
+</resources>

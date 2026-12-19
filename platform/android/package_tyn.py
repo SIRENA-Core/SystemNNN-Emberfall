@@ -80,6 +80,10 @@ def export_apk(apk, engine, linkage):
 
 
 def export_player(engine):
+    for labels in (PLAYER / "res").glob("values*/systemnnn_debug.xml"):
+        target = engine / "src/main/res" / labels.parent.name
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(labels, target / labels.name)
     java_dir = engine / "src/main/java" / PACKAGE_PATH
     java_dir.mkdir(parents=True)
     for source in sorted((PLAYER / "java").glob("*.java")):

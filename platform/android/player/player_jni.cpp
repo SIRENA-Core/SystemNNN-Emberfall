@@ -335,11 +335,23 @@ emberfall::scene::Wait step_title(Player& p,std::optional<unsigned> elapsed_ms={
 #endif
 
 namespace {
-using RuntimeRef=GameSession::RuntimeRef;
-void apply_runtime(emberfall::scene::SessionOptions& options,jlong token) {
-    const auto& ref=*reinterpret_cast<const RuntimeRef*>(token);
+// UI previews borrow the GameSession::RuntimeRef base through the same token.
+// Keep the debug preference local to Android and never share frame counters.
+struct RuntimeRef final : GameSession::RuntimeRef {
+    bool debug_mode;
+};
+jlong retain_runtime(GameSession::RuntimeRef ref,bool debug_mode) {
+    auto* owner=new RuntimeRef{std::move(ref),debug_mode};
+    return reinterpret_cast<jlong>(static_cast<GameSession::RuntimeRef*>(owner));
+}
+RuntimeRef* runtime_ref(jlong token) {
+    return static_cast<RuntimeRef*>(reinterpret_cast<GameSession::RuntimeRef*>(token));
+}
+bool apply_runtime(emberfall::scene::SessionOptions& options,jlong token) {
+    const auto& ref=*runtime_ref(token);
     options.runtime=ref.runtime;
     options.save_layout=ref.save_layout;
+    return ref.debug_mode;
 }
 jlong open_game(JNIEnv* env,jbyteArray path,jint rate,emberfall::scene::SessionOptions options={},bool debug_mode=false) {
         const auto root=directory_path(env,path);
@@ -372,8 +384,8 @@ API jlong JNICALL FN(openWithRuntime)(JNIEnv* env,jclass,jbyteArray path,jint ra
     try {
         if (!token) throw std::invalid_argument("Missing runtime context");
         emberfall::scene::SessionOptions options;
-        apply_runtime(options,token);
-        return open_game(env,path,rate,std::move(options));
+        const bool debug_mode=apply_runtime(options,token);
+        return open_game(env,path,rate,std::move(options),debug_mode);
     } catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
 API jlong JNICALL FN(openWithOptions)(JNIEnv* env,jclass,jbyteArray path,jint rate,jlong token,
@@ -398,34 +410,38 @@ API jlong JNICALL FN(openReplay)(JNIEnv* env,jclass,jbyteArray path,jint rate,jl
         options.entry=resource_name(env,script);
         if (!nnn::resource::valid_component(options.entry))
             throw std::invalid_argument("Invalid replay script name");
-        apply_runtime(options,token);
+        const bool debug_mode=apply_runtime(options,token);
         options.replay_hidden_layers=static_cast<std::uint32_t>(hidden_layers);
         for (jint film:raw) {
             if (film<0) throw std::invalid_argument("Invalid replay film number");
             options.replay_films.push_back(static_cast<nnn::Word>(film));
         }
-        return open_game(env,path,rate,std::move(options));
+        return open_game(env,path,rate,std::move(options),debug_mode);
     } catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
 API jlong JNICALL FN(retainContext)(JNIEnv* env,jclass,jlong handle) {
-    try { return reinterpret_cast<jlong>(new RuntimeRef(player(handle).game->runtime_ref())); }
+    try {
+        const auto& p=player(handle);
+        return retain_runtime(p.game->runtime_ref(),p.presentation.has_value());
+    }
     catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
 API jlong JNICALL FN(cloneContext)(JNIEnv* env,jclass,jlong token) {
     try {
         if (!token) throw std::invalid_argument("Missing runtime context");
-        return reinterpret_cast<jlong>(new RuntimeRef(*reinterpret_cast<const RuntimeRef*>(token)));
+        const auto& ref=*runtime_ref(token);
+        return retain_runtime(ref,ref.debug_mode);
     } catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
 API jlong JNICALL FN(forkContext)(JNIEnv* env,jclass,jlong token) {
     try {
         if (!token) throw std::invalid_argument("Missing runtime context");
-        const auto& ref=*reinterpret_cast<const RuntimeRef*>(token);
-        return reinterpret_cast<jlong>(new RuntimeRef{ref.runtime->fork(),ref.save_layout});
+        const auto& ref=*runtime_ref(token);
+        return retain_runtime({ref.runtime->fork(),ref.save_layout},ref.debug_mode);
     } catch (const std::exception& e) { fail(env,e.what()); return 0; }
 }
 API void JNICALL FN(releaseContext)(JNIEnv*,jclass,jlong token) {
-    delete reinterpret_cast<RuntimeRef*>(token);
+    delete runtime_ref(token);
 }
 API void JNICALL FN(close)(JNIEnv*,jclass,jlong handle) {
     std::unique_ptr<Player> p(reinterpret_cast<Player*>(handle));

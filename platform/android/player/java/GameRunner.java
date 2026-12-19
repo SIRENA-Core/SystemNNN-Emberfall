@@ -147,6 +147,7 @@ final class GameRunner {
     interface Listener {
         void frame(Frame frame,int initialVisible);
         void planeChanged();
+        void debugFrame(GameRunner owner,long generation,long surface,int[] state,int[] render,String script,String bgm);
         void nativePanelMenu(GameRunner owner,Frame frame,int mode);
         void logo(List<LogoPanel.Slide> slides,int width,int height,int frameMs);
         void opening(GameUiAssets.Config config,int frameMs,Capture initial,Capture previous);
@@ -204,6 +205,7 @@ final class GameRunner {
     private int[] initialGallery;
     private final CompletableFuture<Void> previousProgress;
     private final Listener ui;
+    private final boolean debugMode;
     private final Context context;
     private final SharedPreferences preferences,userPreferences;
     private final int rate=DeviceAudio.rate();
@@ -232,11 +234,12 @@ final class GameRunner {
     private PlayerSettings settings;
     private int shownWait=-1,shownWord=-1,shownLine=-1,x,y;
     private long handle,deadline,lastTickAt,planeEnteredAt;
-    private long sessionGeneration;
+    private volatile long sessionGeneration;
     private boolean quickLoadFramePending;
     private boolean planeGateTimeoutLogged;
     private final Object surfaceOwner=new Object();
     private volatile long surfaceBinding;
+    private long boundDebugSurface;
     private boolean active,menuOpen,failed,onTitle,autoMode,skipMode;
     private volatile boolean textDone;
     private volatile long textureTimestamp,textureCallbackAt;
@@ -304,11 +307,19 @@ final class GameRunner {
     private byte[][][] overlayRows;
     private final GameUiAssets.ModeAssets[] overlayAssets=new GameUiAssets.ModeAssets[2];
 
+    private long openSession(byte[] path,long token){
+        if(debugMode)try{
+            return NativeGame.openWithOptions(path,rate,token,true,true);
+        }catch(UnsatisfiedLinkError legacy){
+            // Standalone libraries prior to the debug extension can still play.
+        }
+        return token==0?NativeGame.open(path,rate):NativeGame.openWithRuntime(path,rate,token);
+    }
     private long openNative(){
         long token=runtime==null?0:runtime.candidate();
         try{
             byte[] path=root.getPath().getBytes(StandardCharsets.UTF_8);
-            long candidate=token==0?NativeGame.open(path,rate):NativeGame.openWithRuntime(path,rate,token);
+            long candidate=openSession(path,token);
             if(candidate==0)throw new IllegalStateException("原生引擎未创建游戏会话");
             try{
                 File storage=NativeGame.legacyChart(candidate)?savePaths.directory():chartDirectory;
@@ -332,8 +343,9 @@ final class GameRunner {
     }
 
     GameRunner(Context context,File folder,File legacySource,GameSavePaths paths,File legacyFiles,SharedPreferences preferences,
-               SharedPreferences userPreferences,PlayerSettings initial,Listener listener) {
+               SharedPreferences userPreferences,PlayerSettings initial,boolean debugMode,Listener listener) {
         this.context=context;
+        this.debugMode=debugMode;
         this.legacySource=legacySource;
         root=folder;ui=listener;this.preferences=preferences;this.userPreferences=userPreferences;settings=initial;
         savePaths=paths;this.legacyFiles=legacyFiles;slots=new SaveSlots(paths);
@@ -1044,6 +1056,7 @@ final class GameRunner {
             if(!allowAttach&&surfaceBinding!=0)return;
             // Only copy ownership under this monitor. Drawing can block on buffers.
             NativeGame.bindSurface(handle,surfaceBinding);
+            boundDebugSurface=surfaceBinding;
         }
         NativeGame.presentSurface(handle);
         observeDialogueSubmission();
@@ -1057,6 +1070,36 @@ final class GameRunner {
         rasterizedDialogue=(key[5]&DialogueLayout.PLANE_TEXT_COMPLETE)!=0?target.planeKey:null;
     }
     void windowFocused(){tasks.post(()->{if((playing()||movieError!=null&&!failed)&&audio!=null)audio.requestFocus();});}
+    boolean acceptsDebugFrame(long generation,long binding){
+        return debugMode&&foreground&&!closing&&generation==sessionGeneration&&binding!=0&&binding==surfaceBinding;
+    }
+    private void startDebugTicker(){
+        if(!debugMode||!active||!foreground||closing||failed)return;
+        tasks.removeCallbacks(debugTicker);
+        tasks.post(debugTicker);
+    }
+    // Sample on the same worker as the game. Only immutable values cross to
+    // the UI thread. Never capture a bitmap or read the GPU back for the HUD.
+    private final Runnable debugTicker=new Runnable(){
+        @Override public void run(){
+            if(!debugMode||!active||!foreground||closing||failed)return;
+            if(handle!=0&&acceptsDebugFrame(sessionGeneration,boundDebugSurface)){
+                try{
+                    Object[] sample=NativeGame.debugSnapshot(handle);
+                    if(sample!=null&&sample.length>=3&&sample[0] instanceof int[]&&
+                        sample[1] instanceof byte[]&&sample[2] instanceof byte[]){
+                        int[] render=sample.length>4&&sample[4] instanceof int[]?(int[])sample[4]:null;
+                        ui.debugFrame(GameRunner.this,sessionGeneration,boundDebugSurface,(int[])sample[0],render,
+                            decode((byte[])sample[1]),decode((byte[])sample[2]));
+                    }
+                }catch(RuntimeException|LinkageError unavailable){
+                    // Debugging is optional. A missing capability must not stop play.
+                    return;
+                }
+            }
+            tasks.postDelayed(this,500);
+        }
+    };
     void active(boolean value){
         long changedAt=SystemClock.uptimeMillis();
         foreground=value;
@@ -1064,6 +1107,7 @@ final class GameRunner {
             tasks.post(()->{
                 if(closing||!foreground)return;
                 active=true;
+                startDebugTicker();
                 if((playing()||movieError!=null&&!failed)&&audio!=null)audio.requestFocus();
                 if(movieContinuation.pending())resumeMovieContinuation(changedAt);
                 else if(titleRestartReady)restartTitleSequence();
@@ -1074,6 +1118,7 @@ final class GameRunner {
         }
         postProgressFlush(()->{
             active=false;
+            tasks.removeCallbacks(debugTicker);
             resetManualAdvance();
             tasks.removeCallbacks(continueMovie);
             movieContinuation.pause(changedAt);
@@ -2007,6 +2052,7 @@ final class GameRunner {
         try{
             if(!initialized)initialize();
             else if(startOver){open(null,false);writeReadLines();}
+            startDebugTicker();
         }catch(Exception|LinkageError e){broken(e);}
     });}
     void recoverCorruptProgress(){tasks.post(()->{
@@ -2014,6 +2060,7 @@ final class GameRunner {
         try{
             saveResult(SAVE_FILES.submit(()->{GameProgress.recoverCorruptBase(readFile);return null;}));
             initialize();
+            startDebugTicker();
         }catch(Exception|LinkageError e){broken(e);}
     });}
     private void save(int slot,boolean quick,int marker){
@@ -2591,6 +2638,7 @@ final class GameRunner {
         if(stopped!=null)stopped.close();
     }
     private void broken(Throwable reason){
+        tasks.removeCallbacks(debugTicker);
         tasks.removeCallbacks(ticker);cancelMovieContinuation();failed=true;stopSound();
         Log.e("SystemNNN","Game session failed",reason);
         if(!initialized&&reason instanceof GameProgress.InvalidBase)ui.progressCorrupt();
@@ -2599,6 +2647,7 @@ final class GameRunner {
     void close(){
         if(closing)return;
         closing=true;
+        tasks.removeCallbacks(debugTicker);
         foreground=false;
         replaceSurface(0);
         postProgressFlush(() -> {

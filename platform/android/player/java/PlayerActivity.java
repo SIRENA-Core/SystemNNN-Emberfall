@@ -38,6 +38,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     private static final String PREFIX="com.tyranor.runtime.extra.";
     private File game;
     private GameRunner runner;
+    private boolean debugMode;
+    private GameDebugOverlay debugOverlay;
     private FrameLayout root,stage;
     private TextureView screen;
     private Surface storySurface;
@@ -148,6 +150,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         Intent i=getIntent();
         String path=i.getStringExtra(PREFIX+"FOLDER_PATH");
         fromTyn="com.tyranor.runtime.action.LAUNCH".equals(i.getAction());
+        debugMode=fromTyn?i.getBooleanExtra(GameDebugOverlay.EXTRA,false):
+            saved!=null&&saved.getBoolean(GameDebugOverlay.EXTRA,false);
         if (!fromTyn) {
             if (saved!=null){
                 path=saved.getString("selectedGame");
@@ -170,8 +174,18 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     }
     private void chooseHome(String reason) {
         String hint="选择解压后的 SystemNNN 游戏文件夹，里面应有 spt/sys.spt。";
-        message(getApplicationInfo().loadLabel(getPackageManager()).toString(),reason==null?hint:reason+"\n"+hint,"选择游戏目录",
+        LinearLayout home=message(getApplicationInfo().loadLabel(getPackageManager()).toString(),
+            reason==null?hint:reason+"\n"+hint,"选择游戏目录",
             v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),32));
+        int label=GameDebugOverlay.modeLabel(this);
+        if(label!=0){
+            CheckBox debug=new CheckBox(this);
+            debug.setText(label);
+            debug.setTextColor(Color.WHITE);
+            debug.setChecked(debugMode);
+            debug.setOnCheckedChangeListener((view,checked)->debugMode=checked);
+            home.addView(debug,2,new LinearLayout.LayoutParams(-2,-2));
+        }
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
@@ -200,6 +214,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if(!fromTyn)state.putBoolean(GameDebugOverlay.EXTRA,debugMode);
         if (!fromTyn && game!=null) state.putString("selectedGame",game.getPath());
         if (!fromTyn && selectedGameTree!=null)state.putString("selectedGameTree",selectedGameTree.toString());
     }
@@ -352,7 +367,12 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         settings=PlayerSettings.read(preferences,userPreferences);
         dialoguePanel.settings(settings);
         preferences.registerOnSharedPreferenceChangeListener(settingsListener);
-        runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,settings,this);
+        if(debugMode){
+            debugOverlay=new GameDebugOverlay(this);
+            debugOverlay.setTranslationZ(dp(8));
+            stage.addView(debugOverlay,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START));
+        }
+        runner=new GameRunner(getApplicationContext(),game,legacySource,saves,getFilesDir(),preferences,userPreferences,settings,debugMode,this);
         GameRunner surfaceOwner=runner;
         screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             private Surface attached;
@@ -368,7 +388,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture){
                 Surface old=attached;
                 attached=null;
-                if(storySurface==old){storySurface=null;storyPlane.textureReset();}
+                if(storySurface==old){storySurface=null;storyPlane.textureReset();hideDebugOverlay();}
                 surfaceOwner.surface(null);
                 // Abandon the consumer after TextureView detaches it. A blocked producer wakes
                 // without making the UI thread wait for the current native buffer submission.
@@ -435,10 +455,23 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         refreshAfterLoad=true;modeUnderPanel=null;
         if(quickNoticeView!=null)quickNoticeView.clear();
     });}
+    private void hideDebugOverlay(){
+        if(debugOverlay!=null)debugOverlay.setVisibility(View.GONE);
+    }
+    @Override public void debugFrame(GameRunner owner,long generation,long binding,int[] state,int[] render,String script,String bgm){
+        ui.post(()->{
+            if(owner!=runner||!foreground||debugOverlay==null||!owner.acceptsDebugFrame(generation,binding))return;
+            int width=dialoguePanel.getVisibility()==View.VISIBLE?dialoguePanel.measuredBodyWidth():0;
+            debugOverlay.update(state,render,script,bgm,width,settings.readingSize);
+        });
+    }
     @Override public void frame(GameRunner.Frame frame,int initialVisible) {
         runOnUiThread(()->applyFrame(frame,initialVisible));
     }
-    @Override public void planeChanged(){runOnUiThread(storyPlane::onTokenAvailable);}
+    @Override public void planeChanged(){runOnUiThread(()->{
+        hideDebugOverlay();
+        storyPlane.onTokenAvailable();
+    });}
     @Override public void nativePanelMenu(GameRunner owner,GameRunner.Frame frame,int mode){runOnUiThread(()->{
         if(owner!=runner||currentFrame!=frame||isDestroyed()||isFinishing())return;
         try{
@@ -1993,6 +2026,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if(!isDestroyed()) Toast.makeText(this,text,Toast.LENGTH_SHORT).show();
     }); }
     @Override public void progressCorrupt(){runOnUiThread(()->{
+        hideDebugOverlay();
         GameRunner owner=runner;
         if(isDestroyed()||isFinishing()||owner==null)return;
         new AlertDialog.Builder(this).setTitle("全局进度损坏")
@@ -2003,6 +2037,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             .show();
     });}
     @Override public void error(String text) { runOnUiThread(() -> {
+        hideDebugOverlay();
         if (isDestroyed() || isFinishing()) return;
         if(text.contains("EXT_START_UNRESOLVED")){
             new AlertDialog.Builder(this).setTitle("EXT 起始编号解析失败")
@@ -2048,7 +2083,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         TextView t=new TextView(this); t.setTextColor(Color.WHITE);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP,size); t.setText(s); return t;
     }
-    private void message(String title,String body,String action,View.OnClickListener listener) {
+    private LinearLayout message(String title,String body,String action,View.OnClickListener listener) {
         root.removeAllViews(); LinearLayout box=new LinearLayout(this); box.setGravity(Gravity.CENTER);
         box.setPadding(dp(32),dp(16),dp(32),dp(16)); box.setOrientation(LinearLayout.VERTICAL);
         TextView heading=label(title,22); heading.setTypeface(Typeface.DEFAULT,Typeface.BOLD); box.addView(heading);
@@ -2056,6 +2091,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if (action!=null) {Button b=new Button(this); b.setText(action);b.setSoundEffectsEnabled(false);b.setOnClickListener(clicked(listener)); box.addView(b);}
         Button back=new Button(this); back.setText("返回");back.setSoundEffectsEnabled(false);back.setOnClickListener(clicked(v -> finish())); box.addView(back);
         root.addView(box,new FrameLayout.LayoutParams(-1,-1));
+        return box;
     }
     private void immersive() {
         boolean full=settings==null||settings.fullscreen;
@@ -2232,7 +2268,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         if(moviePlayback!=null)moviePlayback.resume();
         if(movieErrorPanel!=null)movieErrorPanel.uiActive(true);
     }
-    @Override protected void onPause() {foreground=false;clearCtrlSkip();if(gamePanel!=null)gamePanel.uiActive(false);statusActive(false); if(runner!=null) runner.active(false);
+    @Override protected void onPause() {foreground=false;hideDebugOverlay();clearCtrlSkip();if(gamePanel!=null)gamePanel.uiActive(false);statusActive(false); if(runner!=null) runner.active(false);
         if(moviePlayback!=null)moviePlayback.pause();
         if(movieErrorPanel!=null)movieErrorPanel.uiActive(false);super.onPause();}
     @Override protected void onDestroy() {

@@ -1,0 +1,14 @@
+<resources>
+    <string name="systemnnn_debug_mode">デバッグモード</string>
+    <string-array name="systemnnn_debug_lines">
+        <item>%1$s @%2$d · %3$s · モード %4$d · %5$d ms</item>
+        <item>%1$d×%2$d · レイヤー %3$d/%4$d · 上限 %5$d</item>
+        <item>セーブ %1$d · %2$s · 書込 %3$d B / 読込 %4$s</item>
+        <item>BGM %1$s · 音声 %2$d · SE %3$d · 警告 %4$d</item>
+        <item>%1$s · %2$d 枚 · 平均送信 %3$.2f ms · 失敗 %4$d</item>
+        <item>描画 GPU %1$d / CPU→GPU %2$d · 転送 %3$d · 待機 %4$d</item>
+        <item>ファイル</item>
+        <item>セーブ</item>
+        <item>EXE</item>
+    </string-array>
+</resources>
