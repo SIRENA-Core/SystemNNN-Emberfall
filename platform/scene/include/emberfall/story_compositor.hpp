@@ -73,6 +73,16 @@ public:
 
     PlaneKey presented_plane_key() const noexcept { return presented_key_; }
     std::uint64_t presented_revision() const noexcept { return presented_revision_; }
+    // Reading the CPU surface can clear its dirty flags without presenting it.
+    // A cached clean texture must also match the last successful UI submission.
+    bool has_current_presented_plane(const GameSession& game) const {
+        if (!has_presented_ || !presented_with_plane_ || pending_retry_ ||
+            !game.needs_message_plane() || game.needs_redraw() ||
+            !scene_plane_key_matches(presented_key_,game.expected_plane_key())) return false;
+        const auto current=mailbox_->snapshot();
+        return current.attached && current.has_plane && current.revision==presented_revision_ &&
+            scene_plane_key_matches(current.key,presented_key_);
+    }
     unsigned skipped_ticks() const noexcept { return skip_ticks_; }
     // A short DRAW must be presented with its own UI before its timer is consumed.
     bool waiting_for_draw(const GameSession& game) const;

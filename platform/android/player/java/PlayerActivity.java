@@ -1380,8 +1380,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             if(!drawDialogue&&!drawChoices){
                 if(target.wait==NativeGame.DIALOGUE&&target.displayBody.glyphCount==0&&!uiHidden)
                     key[5]|=DialogueLayout.PLANE_TEXT_COMPLETE;
-                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 NativeGame.pushMessagePlane(token.value(),null,key,!uiHidden);
+                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 return;
             }
             boolean liveCursor=panelsOpen==0&&preparingPanel==null&&!uiHidden;
@@ -1412,8 +1412,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
                 // A completion acknowledgement describes the pixels just drawn, not the worker's reveal budget.
                 if(target.wait==NativeGame.DIALOGUE&&drawDialogue&&!uiHidden&&dialoguePanel.textComplete())
                     key[5]|=DialogueLayout.PLANE_TEXT_COMPLETE;
-                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 NativeGame.pushStoryPlanes(token.value(),bitmap,drawFloating?floatingBitmap:null,key,!uiHidden);
+                if(target.wait==NativeGame.DIALOGUE)owner.dialogueRaster(target,key);
                 rasterFailures=0;ui.removeCallbacks(retryRaster);
                 if(liveCursor&&(drawDialogue&&dialoguePanel.portraitAnimating()||drawChoices&&choices.animating()))schedulePush();
             }catch(RuntimeException|OutOfMemoryError e){

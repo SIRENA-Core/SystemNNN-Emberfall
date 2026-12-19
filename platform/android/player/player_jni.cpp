@@ -34,11 +34,17 @@ struct StoryScreenLayer {
 };
 using PublishedScreenLayer=std::shared_ptr<StoryScreenLayer>;
 using PlaneMailboxRef=std::shared_ptr<emberfall::scene::PlaneMailbox>;
+// The Rust presenter owns one process-wide clean texture. Keep its submission
+// and both readback calls under the same lock, even across different windows.
+std::mutex gpu_clean_mutex;
+std::uint64_t gpu_clean_serial=0;
 struct Player {
     std::deque<std::string> script_debug_messages;
     std::unique_ptr<GameSession> game;
     emberfall::scene::StoryCompositor compositor;
     SurfaceRef surface;
+    std::uint64_t clean_submission=0,clean_scene_revision=0;
+    jlong plane_submitted_at=0;
     unsigned width=0,height=0;
     bool repaint=true,window_geometry_pending=true;
     bool overlap_endpoint=false;
@@ -187,9 +193,22 @@ bool sync_story_plane(Player& p) {
     }
     return false;
 }
+bool read_current_clean(Player& p,emberfall::render::Surface& out) {
+    if (!p.clean_submission || p.repaint || !has_surface(p) || p.title || !p.static_title.rgb.empty() ||
+        p.clean_scene_revision!=p.game->screen_layer_revision() ||
+        !p.compositor.has_current_presented_plane(*p.game)) return false;
+    bool copied=false;
+    p.surface->submit([&](ANativeWindow*) {
+        std::lock_guard lock(gpu_clean_mutex);
+        copied=p.clean_submission==gpu_clean_serial && emberfall::android::try_gpu_readback_clean(out) &&
+            out.width==p.width && out.height==p.height;
+    });
+    return copied;
+}
 jlong present(Player& p) {
     const bool visible=has_surface(p);
     if (!p.compositor.mailbox()->attached()) {
+        p.clean_submission=0;
         p.game->capture_screen_layer(visible && draws_story_ui(p));
         if (!visible || (!p.repaint && !p.game->needs_redraw())) return 0;
         const auto& src=p.static_title.rgb.empty() ? p.game->surface() : p.static_title;
@@ -236,6 +255,7 @@ jlong present(Player& p) {
     const auto* override_surface=p.static_title.rgb.empty() ? nullptr : &p.static_title;
     const auto outcome=p.compositor.present(*p.game,p.repaint,!p.title,
         [&](const emberfall::render::Surface& src) {
+            p.clean_submission=0;
             bool posted=false;
             p.surface->submit([&](ANativeWindow* window) {
                 {
@@ -274,10 +294,15 @@ jlong present(Player& p) {
             bool posted=false;
             if (!p.surface) return false;
             p.surface->submit([&](ANativeWindow* window) {
+#ifdef EF_GPU_PRESENTER
+                std::lock_guard lock(gpu_clean_mutex);
+#endif
                 // Sample the monotonic clock before presenting so the
                 // SurfaceTexture timestamp is never older than queued_at.
                 const auto now=std::chrono::steady_clock::now().time_since_epoch();
                 if (emberfall::android::try_gpu_present_story(window,gpu)) {
+                    p.clean_submission=++gpu_clean_serial;
+                    p.clean_scene_revision=p.game->screen_layer_revision();
                     posted=true;
                     queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
                 }
@@ -285,7 +310,10 @@ jlong present(Player& p) {
             return posted;
         });
     using Outcome=emberfall::scene::StoryCompositor::PresentOutcome;
-    if (outcome==Outcome::Presented) p.repaint=false;
+    if (outcome==Outcome::Presented) {
+        p.repaint=false;
+        p.plane_submitted_at=queued_at;
+    }
     else if (outcome==Outcome::SubmitFailed) p.repaint=true;
     return queued_at;
 }
@@ -454,6 +482,8 @@ API void JNICALL FN(deactivateSurface)(JNIEnv*,jclass,jlong token) {
 API void JNICALL FN(bindSurface)(JNIEnv*,jclass,jlong handle,jlong token) {
     auto& p=player(handle);
     p.surface=token ? *reinterpret_cast<const SurfaceRef*>(token) : SurfaceRef{};
+    p.clean_submission=0;
+    p.plane_submitted_at=0;
     p.repaint=true;
     p.window_geometry_pending=true;
 }
@@ -1526,16 +1556,10 @@ API jintArray JNICALL FN(saveThumbnail)(JNIEnv* env,jclass,jlong handle,jint wid
     try {
         auto& p=player(handle);
         const bool ready=p.title || sync_story_plane(p);
-        // GPU story frames keep the presented clean texture; read it back
-        // directly when it matches the current clean frame (no pending scene
-        // or UI plane changes). Otherwise keep the CPU clean path below.
-        if (ready && !p.title && p.static_title.rgb.empty() && p.game->needs_message_plane() &&
-            !p.game->needs_redraw()) {
-            emberfall::render::Surface gpu_clean;
-            if (emberfall::android::try_gpu_readback_clean(gpu_clean)) {
-                p.repaint=true;
-                return emberfall::android::frame_pixels(env,gpu_clean,width,height);
-            }
+        emberfall::render::Surface gpu_clean;
+        if (ready && read_current_clean(p,gpu_clean)) {
+            p.repaint=true;
+            return emberfall::android::frame_pixels(env,gpu_clean,width,height);
         }
         const auto& source=p.title && !p.static_title.rgb.empty()?p.static_title:
             ready?p.game->surface():p.game->presented_surface();
@@ -1665,7 +1689,13 @@ API jintArray JNICALL FN(expectedPlaneKey)(JNIEnv* env,jclass,jlong handle) {
 }
 API jintArray JNICALL FN(presentedPlaneKey)(JNIEnv* env,jclass,jlong handle) {
     try {
-        return fixed_int_array(env,player(handle).compositor.presented_plane_key());
+        // Idle, pending and failed presents must retain the timestamp of the
+        // last successful submission rather than invent a newer one in Java.
+        const auto& p=player(handle);
+        const auto key=p.compositor.presented_plane_key();
+        const auto stamp=static_cast<std::uint64_t>(p.plane_submitted_at);
+        return fixed_int_array(env,std::array<jint,8>{{key[0],key[1],key[2],key[3],key[4],key[5],
+            static_cast<jint>(stamp),static_cast<jint>(stamp>>32)}});
     } catch (const std::exception& e) { fail(env,e.what()); return nullptr; }
 }
 API void JNICALL FN(setVolumes)(JNIEnv* env,jclass,jlong handle,jint music,jint sound,jint voice,jint effect_voice) {

@@ -1,5 +1,6 @@
 package com.tyranor.runtime.systemnnn;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Collections;
 import java.util.Locale;
@@ -33,10 +34,10 @@ public final class DialogueLayoutTest {
         check(click.tap(first,7,false,false,10,11,10)==DialogueAdvance.Action.REVEAL&&!click.pending(),
             "a reveal never advances even after the complete frame is posted");
         click.submitted(100,full,expected);
-        check(!click.take(first,7,105),"no implicit advance from revealing");
+        check(!click.take(first,7,105,106),"no implicit advance from revealing");
         check(click.tap(first,7,false,true,12,13,20)==DialogueAdvance.Action.ADVANCE,
             "second queued tap survives a reveal processed on the worker");
-        check(click.take(first,7,105)&&!click.take(first,7,105),"a visible line advances exactly once");
+        check(click.take(first,7,105,106)&&!click.take(first,7,105,106),"a visible line advances exactly once");
 
         click.reset(second,7);
         check(click.tap(second,7,false,true,15,16,20)==DialogueAdvance.Action.REVEAL&&!click.pending(),
@@ -45,27 +46,27 @@ public final class DialogueLayoutTest {
             "a distinct advance is retained before the final text reaches the compositor");
         check(click.tap(second,7,true,true,30,31,31)==DialogueAdvance.Action.IGNORE&&click.x()==20&&click.y()==21,
             "repeated taps cannot queue another advance or replace its coordinates");
-        check(!click.take(second,7,500)&&!click.needsRedraw(279),
+        check(!click.take(second,7,500,510)&&!click.needsRedraw(279,800),
             "old texture events and elapsed text reveal time do not acknowledge a pending tap");
-        check(click.needsRedraw(280)&&!click.needsRedraw(5000)&&!click.take(second,7,500),
+        check(click.needsRedraw(280,810)&&!click.needsRedraw(5000,900)&&!click.take(second,7,500,820),
             "a timeout asks for one repaint and never bypasses the frame");
         click.submitted(400,DialogueLayout.composePlaneKey(expected,false,0,false),expected);
         click.submitted(450,DialogueLayout.composePlaneKey(expected,true,0,true),expected);
         click.submitted(500,full,new int[]{3,13,1,0,0});
         click.submitted(0,full,expected);
-        check(click.needsSubmission()&&!click.take(second,7,590),"partial, hidden, different and failed frames never count");
+        check(click.needsSubmission()&&!click.take(second,7,590,830),"partial, hidden, different and failed frames never count");
         click.submitted(600,full,expected);
         click.submitted(700,full,expected);
-        check(!click.take(second,7,599)&&!click.take(first,7,600)&&!click.take(second,8,600),
+        check(!click.take(second,7,599,601)&&!click.take(first,7,600,602)&&!click.take(second,8,600,602),
             "reject unconsumed, stale line and detached surface acknowledgements");
-        check(click.take(second,7,600)&&!click.pending()&&!click.take(second,7,700),
+        check(click.take(second,7,600,602)&&!click.pending()&&!click.take(second,7,700,705),
             "the first consumed complete frame wins even if a cursor update is queued");
 
         click.reset(first,7);
         click.tap(first,7,true,true,1,2,0);
         click.reset(second,7);
         click.submitted(900,full,expected);
-        check(!click.take(second,7,901)&&click.tap(first,7,true,true,3,4,10)==DialogueAdvance.Action.IGNORE,
+        check(!click.take(second,7,901,902)&&click.tap(first,7,true,true,3,4,10)==DialogueAdvance.Action.IGNORE,
             "an old line cannot advance another line in the same session");
         click.tap(second,7,true,true,1,2,20);
         click.reset(second,8);
@@ -73,8 +74,34 @@ public final class DialogueLayoutTest {
             "replacing the rendering surface discards both the click and its old completion");
         click.tap(second,8,true,true,1,2,40);
         click.reset(null,0);
-        check(!click.pending()&&!click.needsSubmission()&&!click.take(second,8,1000),
+        check(!click.pending()&&!click.needsSubmission()&&!click.take(second,8,1000,1001),
             "leaving story mode cancels any delayed input");
+
+        int[] completed=Arrays.copyOf(full,8);
+        completed[6]=0x87654321;completed[7]=0x123456;
+        long stamp=DialogueAdvance.submissionTime(completed);
+        check(stamp==0x12345687654321L&&DialogueAdvance.submissionTime(full)==0,
+            "JNI timestamp combines both words without sign extension and requires a real stamp");
+        click.reset(first,8);
+        click.submitted(stamp,completed,expected);
+        click.tap(first,8,true,true,7,8,0);
+        click.refresh(first,second,8);
+        check(!click.take(first,8,stamp,stamp+1)&&click.take(second,8,stamp,stamp+1),
+            "refreshing the same dialogue keeps one click with its last real submission");
+        click.reset(second,8);
+        click.tap(second,8,true,true,7,8,0);
+        click.submitted(DialogueAdvance.submissionTime(completed),completed,expected);
+        check(click.take(second,8,stamp,stamp+1),"idle resume reuses the displayed frame, not the current tick time");
+        for(long timestamp:new long[]{0,10,Long.MAX_VALUE}){
+            click.reset(second,8);
+            click.tap(second,8,true,true,7,8,0);
+            click.submitted(100,full,expected);
+            check(!click.take(second,8,timestamp,110)&&click.needsRedraw(250,200)&&
+                !click.take(second,8,timestamp,110)&&!click.take(second,9,timestamp,210),
+                "foreign texture time bases cannot acknowledge stale callbacks or replacement surfaces");
+            check(click.take(second,8,timestamp,210)&&!click.take(second,8,timestamp,220),
+                "a fresh post-redraw TextureView callback unblocks exactly one click");
+        }
     }
     public static void main(String[] args)throws Exception{
         manualAdvance();

@@ -127,6 +127,7 @@ final class NativeGame {
     static native void pushStoryPlanes(long token,Bitmap bitmap,Bitmap floating,int[] key,boolean showBackdrop);
     static native void releaseMessagePlane(long token);
     static native int[] expectedPlaneKey(long handle);
+    // Six plane words followed by the successful submission's monotonic nanoseconds (low/high).
     static native int[] presentedPlaneKey(long handle);
     static native int[] dialogueProperties(long handle);
     static native void setVolumes(long handle,int music,int sound,int voice,int effectVoice);

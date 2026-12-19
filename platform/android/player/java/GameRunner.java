@@ -67,6 +67,11 @@ final class GameRunner {
         }
         boolean hasDialogueText(){return wait==NativeGame.DIALOGUE||drawMessage==DRAW_RETAINED_MESSAGE;}
         boolean showsDialogue(){return hasDialogueText()||drawMessage==DRAW_WINDOW;}
+        boolean sameDialogue(Frame other){
+            return wait==NativeGame.DIALOGUE&&other!=null&&other.wait==wait&&generation==other.generation&&
+                line==other.line&&word==other.word&&messageId==other.messageId&&script.equals(other.script)&&
+                body.equals(other.body)&&speaker.equals(other.speaker)&&Arrays.equals(planeKey,other.planeKey);
+        }
         String legacyReadKey(byte[] rawScript,String legacyBody){
             return new String(rawScript,StandardCharsets.UTF_8)+"\u0001"+word+"\u0001"+
                 (legacyBody.length()>8192?legacyBody.substring(0,8192):legacyBody);
@@ -234,7 +239,7 @@ final class GameRunner {
     private volatile long surfaceBinding;
     private boolean active,menuOpen,failed,onTitle,autoMode,skipMode;
     private volatile boolean textDone;
-    private volatile long textureTimestamp;
+    private volatile long textureTimestamp,textureCallbackAt;
     private volatile int[] rasterizedDialogue;
     private final DialogueAdvance<Frame> manualAdvance=new DialogueAdvance<>();
     private int visibleText=-1;
@@ -1004,7 +1009,7 @@ final class GameRunner {
     }
     void surface(Surface value){
         if(closing)return;
-        textureTimestamp=0;
+        textureTimestamp=textureCallbackAt=0;
         long binding;
         try{binding=value==null?0:NativeGame.createSurface(value);}
         catch(RuntimeException|LinkageError e){
@@ -1040,11 +1045,13 @@ final class GameRunner {
             // Only copy ownership under this monitor. Drawing can block on buffers.
             NativeGame.bindSurface(handle,surfaceBinding);
         }
-        long before=System.nanoTime();
         NativeGame.presentSurface(handle);
-        observeDialogueSubmission(before);
+        observeDialogueSubmission();
     }
-    void textureUpdated(long timestamp){textureTimestamp=timestamp;}
+    void textureUpdated(long timestamp){
+        textureTimestamp=timestamp;
+        textureCallbackAt=System.nanoTime();
+    }
     void dialogueRaster(Frame target,int[] key){
         // Identity is unique to a UI frame, even when two saves share the same line.
         rasterizedDialogue=(key[5]&DialogueLayout.PLANE_TEXT_COMPLETE)!=0?target.planeKey:null;
@@ -1254,20 +1261,21 @@ final class GameRunner {
     private void resetManualAdvance(){
         manualAdvance.reset(current!=null&&!onTitle&&current.wait==NativeGame.DIALOGUE?current:null,surfaceBinding);
     }
-    private void observeDialogueSubmission(long before){
+    private void observeDialogueSubmission(){
         // Do not query JNI on every tick while the UI is printing or hidden.
         if(current==null||!textDone||menuOpen||meta[0]!=NativeGame.DIALOGUE||!manualAdvance.needsSubmission()||
             rasterizedDialogue!=current.planeKey)return;
-        manualAdvance.submitted(before,NativeGame.presentedPlaneKey(handle),current.planeKey);
+        int[] presented=NativeGame.presentedPlaneKey(handle);
+        manualAdvance.submitted(DialogueAdvance.submissionTime(presented),presented,current.planeKey);
     }
     private boolean takeManualAdvance(){
         if(!manualAdvance.pending()||!foreground||closing||!textDone)return false;
-        if(rasterizedDialogue==current.planeKey&&manualAdvance.take(current,surfaceBinding,textureTimestamp)){
+        if(rasterizedDialogue==current.planeKey&&manualAdvance.take(current,surfaceBinding,textureTimestamp,textureCallbackAt)){
             if(!NativeGame.requestAdvance(handle)){publishText();return false;}
             x=manualAdvance.x();y=manualAdvance.y();
             return true;
         }
-        if(manualAdvance.needsRedraw(SystemClock.uptimeMillis())){
+        if(manualAdvance.needsRedraw(SystemClock.uptimeMillis(),System.nanoTime())){
             Log.w("SystemNNN","Dialogue click still waiting for a complete frame, repainting line="+current.line);
             ui.text(current,visibleText,current.displayBody.glyphCount,0,0);
         }
@@ -1285,7 +1293,7 @@ final class GameRunner {
         if(onTitle||menuOpen||quickLoadFramePending||!playing()||meta[0]==NativeGame.MODAL||
             (choice==0&&meta[0]==NativeGame.CHOICE)||(choice>0&&meta[0]!=NativeGame.CHOICE))return;
         if(choice==0&&(frame.wait==NativeGame.DIALOGUE||meta[0]==NativeGame.DIALOGUE)&&
-            (frame!=current||binding!=surfaceBinding||!foreground||closing||manualAdvance.pending()))return;
+            ((frame!=current&&!frame.sameDialogue(current))||binding!=surfaceBinding||!foreground||closing||manualAdvance.pending()))return;
         if(choice==0)setModes(false,false);
         if(choice==0&&(meta[0]==NativeGame.DRAW||meta[0]==NativeGame.OVERLAP)&&!NativeGame.requestAdvance(handle))return;
         if(choice>0&&!canAdvanceCurrentPlane("choice")){
@@ -1299,7 +1307,7 @@ final class GameRunner {
             return;
         }
         if(choice==0&&meta[0]==NativeGame.DIALOGUE){
-            DialogueAdvance.Action action=manualAdvance.tap(frame,binding,completeAtTap,textDone,atX,atY,SystemClock.uptimeMillis());
+            DialogueAdvance.Action action=manualAdvance.tap(current,binding,completeAtTap,textDone,atX,atY,SystemClock.uptimeMillis());
             if(action==DialogueAdvance.Action.REVEAL){
                 if(!textDone){NativeGame.requestAdvance(handle);publishText();}
                 return;
@@ -2107,7 +2115,7 @@ final class GameRunner {
             try{
                 long submittedAt=NativeGame.presentStoryFrame(handle);
                 if(submittedAt>0){
-                    observeDialogueSubmission(submittedAt);
+                    observeDialogueSubmission();
                     quickLoadFramePending=false;
                     startFrameClock();
                     int notice=quickNoticeNumber(false);
@@ -2187,11 +2195,8 @@ final class GameRunner {
             boolean timedSelection=meta[0]==NativeGame.CHOICE&&current!=null&&current.choiceInfo[0]>0;
             if(onTitle)NativeGame.tick(handle,ms,x,y,advance,choice,false,meta);
             else{
-                // Match the first complete submission with the TextureView consumer.
-                // Both timestamps use the monotonic producer clock, as for quick load.
-                long before=textDone&&manualAdvance.needsSubmission()?System.nanoTime():0;
                 NativeGame.tickStory(handle,ms,x,y,advance,choice,meta,null);
-                if(before!=0&&!advance)observeDialogueSubmission(before);
+                if(!advance)observeDialogueSubmission();
             }
             if(!onTitle&&meta[NativeGame.TICK_EXECUTED]==0){
                 syncModes();updateUi();startFrameClock();
@@ -2484,16 +2489,19 @@ final class GameRunner {
         boolean read=next.hasDialogueText()&&
             (retained&&current!=null&&current.hasDialogueText()&&current.messageId==next.messageId?
                 current.alreadyRead:NativeGame.isRead(handle,next.messageId));
+        Frame previousFrame=current;
         current=new Frame(next.wait,next.width,next.height,next.script,next.line,next.word,next.speaker,next.body,next.displayBody,next.choices,
             read,next.messageId,next.windowType,next.fontType,next.scriptCursor,
             next.windowVisible,next.nameWindow,next.optionsAllowed,next.command,next.layoutCommand,next.drawMessage,next.frameMs,messages,choice,places,placeMode,placeCharacters,portraits,modal,decorations,filmSkip,planeKey,sessionGeneration,nativePanelMode,nativePanelSavable);
         planeEnteredAt=SystemClock.uptimeMillis();
         planeGateTimeoutLogged=false;
-        resetManualAdvance();
+        boolean sameDialogue=current.sameDialogue(previousFrame);
+        if(sameDialogue)manualAdvance.refresh(previousFrame,current,surfaceBinding);
+        else resetManualAdvance();
         textDone=false;visibleText=0;
         if(shownWait==NativeGame.DIALOGUE){
             int prefix=-1;
-            if(properties[5]==0x22220003||decorations.cutin){
+            if(!sameDialogue&&(properties[5]==0x22220003||decorations.cutin)){
                 String previous=decode(NativeGame.appendPrefix(handle));
                 if(!previous.isEmpty()&&decoded.startsWith(previous)){
                     int oldBodyEnd=Math.max(0,previous.length()-(decoded.length()-body.length()));
