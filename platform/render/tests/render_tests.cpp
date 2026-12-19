@@ -292,6 +292,8 @@ void animation_effects() {
     nnn::snapshot::Reader reader(saved.bytes);
     restored.load_snapshot(reader,[&](const std::string&){return frame;});
     require(restored.surface().rgb==rgb(*frame));
+    restored.set_message_plane(nullptr);
+    require(restored.surface().rgb==rgb(*frame));
     restored.advance(1);one_shot.advance(1);
     require(restored.surface().rgb==one_shot.surface().rgb && restored.surface().rgb[0]==0);
 
@@ -1807,15 +1809,159 @@ void gpu_scene_effect_tests() {
         require(ops.empty());
         require(layers.scene_surface().rgb==std::vector<Byte>(8*6*3,0));
     }
-    // effects::known families still on the CPU path fall back to the CPU scene.
-    for (const int effect : {13,20,76}) {
-        Layers layers(8,6);
+    // No candidate may acknowledge a screen that failed to submit. The
+    // second prepare may already have a different slot list and plane.
+    for (const unsigned count:{16U,32U}) {
+        Layers layers(8,6,count),software(8,6,count);
         const auto tex=pattern(8,6);
-        layers.bind(4,tex,false);
-        require(layers.effect(4,effect,{}));
+        auto plane=gpu_test_plane(8,6);
+        plane->rgba[0]=100;plane->rgba[3]=128;
+        for (auto* l:{&layers,&software}) {
+            l->bind(4,tex,false);
+            require(l->effect(4,20,{}));
+            l->set_message_plane(plane);
+        }
+        const auto first=layers.prepare_gpu_story();
+        require(first.eligible && first.scene_gpu && first.scene_op_count>0);
+        layers.after_present_gpu();
+        const auto original=software.surface().rgb;
+        require(layers.effect(4,54,{20,21,22,23}));
+        auto second=gpu_test_plane(8,6);
+        layers.set_message_plane(second);
+        require(layers.prepare_gpu_story().scene_gpu);
+        require(layers.presented_surface().rgb==original);
+        require(layers.surface().rgb!=original);
+        layers.after_present();
+        require(layers.surface().rgb==layers.presented_surface().rgb);
+
+        // A visible final screen effect is applied *after* the dialogue.
+        require(layers.effect(count-1,54,{5,7,17,27}));
+        layers.set_message_plane(plane);
+        const auto ops=gpu_scene_ops(layers);
+        require(ops.size()>=2 && ops[ops.size()-2].kind==GpuLayerOp::Message &&
+                ops.back().kind==GpuLayerOp::Tint);
+        layers.after_present_gpu();
+        require(layers.presented_surface().rgb[0]==7);
+        require(layers.presented_surface().rgb[1]==17);
+        require(layers.presented_surface().rgb[2]==27);
+        layers.clear(count-1);
+        layers.clear(4);
+        const auto captured=layers.presented_surface();
+        layers.saved_screen(captured,true);
+        layers.set_message_plane(second);
+        const auto saved_ops=gpu_scene_ops(layers);
+        require(saved_ops.size()==1 && saved_ops[0].kind==GpuLayerOp::Picture);
+        const auto old_token=saved_ops[0].texture_token;
+        layers.after_present_gpu();
+        require(layers.presented_surface().rgb==captured.rgb);
+        auto changed=captured;changed.rgb[0]=211;
+        layers.saved_screen(changed,true);
+        require(gpu_scene_ops(layers).front().texture_token!=old_token);
+        layers.after_present_gpu();
+        require(layers.presented_surface().rgb==changed.rgb);
+    }
+    for (const unsigned count:{16U,32U}) {
+        const auto last=count-1;
+        for (const unsigned slot:{4U,last}) {
+            // The saved buffer is the cut at GET, before text on ordinary
+            // slots and after text on the final slot. Only commit real frames.
+            Layers layers(8,6,count),cpu(8,6,count);
+            auto plane=gpu_test_plane(8,6);
+            plane->rgba[0]=230;plane->rgba[3]=255;
+            for (auto* l:{&layers,&cpu}) {
+                require(l->effect(0,54,{5,11,22,33}));
+                require(l->effect(slot,73,{}));
+                l->set_message_plane(plane);
+            }
+            require(layers.prepare_gpu_story().scene_gpu);
+            layers.after_present_gpu();
+            cpu.after_present();
+            require(layers.presented_surface().rgb==cpu.presented_surface().rgb);
+            // Save a second image and read GET in the next GPU frame without
+            // forcing a CPU readback of that second image first.
+            auto changed=gpu_test_plane(8,6);
+            changed->rgba[0]=140;changed->rgba[3]=255;
+            for (auto* l:{&layers,&cpu}) {
+                require(l->effect(0,54,{5,45,66,77}));
+                l->set_message_plane(changed);
+            }
+            require(layers.prepare_gpu_story().scene_gpu);
+            layers.after_present_gpu();
+            cpu.after_present();
+            for (auto* l:{&layers,&cpu}) {
+                l->clear(slot);
+                require(l->effect(0,2,{0,0,0,0,1}));
+                l->set_message_plane(gpu_test_plane(8,6));
+            }
+            const auto ops=gpu_scene_ops(layers);
+            require(ops.size()==1 && ops.front().kind==GpuLayerOp::Picture);
+            layers.after_present_gpu();
+            require(layers.presented_surface().rgb==cpu.surface().rgb);
+            require(layers.presented_surface().rgb[0]==(slot==last?140:45));
+        }
+        for (const unsigned slot:{4U,last}) {
+            Layers layers(8,6,count),cpu(8,6,count);
+            const auto tex=pattern(8,6);
+            for (auto* l:{&layers,&cpu}) {
+                l->bind(slot,tex,false);
+                require(l->effect(slot,75,{20,8,1}));
+                l->advance(3);
+                l->set_message_plane(gpu_test_plane(8,6));
+            }
+            for (int attempt=0;attempt<2;++attempt) {
+                require(layers.prepare_gpu_story().scene_gpu);
+                require(!layers.slots()[slot].effect_state->once_drawn);
+            }
+            layers.after_present_gpu();
+            require(layers.slots()[slot].effect_state->once_drawn);
+            require(layers.surface().rgb==cpu.surface().rgb);
+            const auto before=layers.presented_surface().rgb;
+            layers.set_message_plane(gpu_test_plane(8,6));
+            require(layers.prepare_gpu_story().scene_gpu);
+            layers.after_present_gpu();
+            require(layers.presented_surface().rgb==before);
+            layers.advance(1);cpu.advance(1);
+            require(layers.prepare_gpu_story().scene_gpu);
+            layers.after_present_gpu();
+            require(layers.surface().rgb==cpu.surface().rgb);
+        }
+    }
+    // Hiding the message after a last-slot GET must not feed the text from
+    // the newly captured slot back into an earlier saved-screen reader.
+    for (bool read_back:{false,true}) {
+        Layers l(8,6);
+        require(l.effect(0,2,{1,10,20,30,1}));
+        require(l.effect(31,73,{}));
+        auto plane=gpu_test_plane(8,6);
+        plane->rgba[0]=230;plane->rgba[3]=255;
+        l.set_message_plane(plane);
+        require(l.prepare_gpu_story().scene_gpu);
+        l.after_present_gpu();
+        if (read_back) require(l.presented_surface().rgb[0]==230);
+        l.set_message_plane(nullptr);
+        if (l.prepare_gpu_story().eligible) l.after_present_gpu();
+        else l.after_present();
+        require(l.presented_surface().rgb[0]==10);
+    }
+    // A read after a GET in the very same pass cannot use an old capture.
+    {
+        Layers layers(8,6);
+        require(layers.effect(0,54,{1,12,22,32}));
+        require(layers.effect(4,73,{}));
+        require(layers.effect(5,54,{1,32,22,12}));
+        require(layers.effect(6,2,{0,0,0,0,1}));
         layers.set_message_plane(gpu_test_plane(8,6));
         const auto view=layers.prepare_gpu_story();
-        require(view.eligible && !view.scene_gpu && !view.scene_ops && view.scene_op_count==0);
+        require(view.eligible && !view.scene_gpu && view.scene->rgb[0]==12);
+    }
+    // A custom CPU-only decoration must discard the entire layer list.
+    {
+        Layers layers(8,6);
+        layers.bind(4,pattern(8,6),false);
+        layers.set_message_plane(gpu_test_plane(8,6),[](Surface& s,bool) { s.rgb[0]=17; });
+        const auto view=layers.prepare_gpu_story();
+        require(view.eligible && !view.scene_gpu && !view.scene_ops && !view.scene_op_count);
+        require(view.scene && view.scene->rgb[0]==17);
     }
 }
 void gpu_blur_scene_tests() {

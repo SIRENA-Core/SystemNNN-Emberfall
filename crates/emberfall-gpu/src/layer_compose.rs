@@ -1,4 +1,4 @@
-//! Phase 4 GPU layer composition (RenderBackend op list, ABI 1).
+//! Phase 4 GPU layer composition (RenderBackend op list, ABI 2).
 //!
 //! Mirrors `platform/ffi/emberfall_render_backend.h` and the integer formulas
 //! of `platform/render/src/layers.cpp` (`tint<255,127>` and the Standard blend
@@ -13,6 +13,9 @@
 //!    box-blurred canvas image and `EF_RENDER_OP_BLUR_MASK` (effects 125/126)
 //!    blends/replaces a clipped blur or the `(1, 1)` `normal_picture()` view.
 //!    Both mirror `effects.cpp`'s rolling integer sums byte for byte.
+//!  - `WIPE` and `EFFECT` consume the script's geometry and lookup tables.
+//!  - `BACKDROP` and `MESSAGE` precede a visible final screen slot. The
+//!    pre-multiplied message is blended exactly once, before or after ops.
 //!
 //! Ping-pong `Rgba8Unorm` scene textures start cleared to opaque black, one
 //! full-screen pass per op, and the result feeds the Phase 3 clean/display
@@ -22,11 +25,15 @@
 
 use crate::MAX_FRAME_DIMENSION;
 
-pub const EF_RENDER_BACKEND_ABI: u32 = 1;
+pub const EF_RENDER_BACKEND_ABI: u32 = 2;
 pub const EF_RENDER_OP_PICTURE: i32 = 1;
 pub const EF_RENDER_OP_TINT: i32 = 2;
 pub const EF_RENDER_OP_BLUR: i32 = 3;
 pub const EF_RENDER_OP_BLUR_MASK: i32 = 4;
+pub const EF_RENDER_OP_WIPE: i32 = 5;
+pub const EF_RENDER_OP_EFFECT: i32 = 6;
+pub const EF_RENDER_OP_MESSAGE: i32 = 7;
+pub const EF_RENDER_OP_BACKDROP: i32 = 8;
 
 /// Mirrors `ef_render_rect` in `platform/ffi/emberfall_render_backend.h`.
 #[repr(C)]
@@ -60,6 +67,11 @@ pub struct EfRenderLayerOp {
     /* tint fields (kind == EF_RENDER_OP_TINT) */
     pub color: [i32; 3],
     pub alpha: i32,
+    pub wipe_data: *const i32,
+    pub wipe_len: u32,
+    pub detail_rgba: *const u8,
+    pub detail_token: u64,
+    pub detail_content: EfRenderRect,
 }
 
 impl Default for EfRenderLayerOp {
@@ -81,6 +93,11 @@ impl Default for EfRenderLayerOp {
             additive: 0,
             color: [0; 3],
             alpha: 0,
+            wipe_data: std::ptr::null(),
+            wipe_len: 0,
+            detail_rgba: std::ptr::null(),
+            detail_token: 0,
+            detail_content: EfRenderRect::default(),
         }
     }
 }
@@ -794,7 +811,59 @@ struct ValidatedBlurMask {
     tex_h: u32,
 }
 
+include!("wipe.rs");
+include!("effects.rs");
+
+type Upload = (u64, u32, u32, *const u8);
+
+fn rect_values(r: EfRenderRect) -> [i32; 4] {
+    [r.x, r.y, r.width, r.height]
+}
+
+fn texture_ref(token: u64, w: u32, h: u32, ptr: *const u8) -> Result<Option<Upload>, String> {
+    if token == 0 && w == 0 && h == 0 && ptr.is_null() {
+        return Ok(None);
+    }
+    if token == 0 || ptr.is_null() || !(1..=MAX_FRAME_DIMENSION).contains(&w)
+        || !(1..=MAX_FRAME_DIMENSION).contains(&h)
+    {
+        return Err("invalid effect texture".into());
+    }
+    Ok(Some((token, w, h, ptr)))
+}
+
+fn extended_op(
+    index: usize, op: &EfRenderLayerOp, width: u32, height: u32,
+) -> Result<ValidatedOp, String> {
+    let primary = texture_ref(op.texture_token, op.texture_width, op.texture_height, op.texture_rgba)?;
+    let detail = texture_ref(op.detail_token, op.detail_content.width as u32,
+        op.detail_content.height as u32, op.detail_rgba)?;
+    let full = primary.is_some() && op.texture_width == width && op.texture_height == height;
+    let ok = match op.kind {
+        EF_RENDER_OP_WIPE => {
+            let [kind, frame, count] = op.color;
+            full && (0..96).contains(&kind) && (1..=65535).contains(&count)
+                && (0..=count).contains(&frame)
+                && op.wipe_len <= 161 * height
+        }
+        EF_RENDER_OP_EFFECT => valid_effect(op.additive, primary.is_some(), detail.is_some()),
+        EF_RENDER_OP_MESSAGE => full,
+        EF_RENDER_OP_BACKDROP => (0..4).contains(&op.additive),
+        _ => false,
+    };
+    let radial_table = op.kind == EF_RENDER_OP_EFFECT && op.additive == 69;
+    if !ok || (op.kind != EF_RENDER_OP_EFFECT && detail.is_some())
+        || (op.wipe_len != 0 && (op.wipe_data.is_null() || !op.wipe_data.is_aligned()))
+        || (radial_table && !(1..=11_586).contains(&op.wipe_len))
+        || (op.kind != EF_RENDER_OP_WIPE && !radial_table && op.wipe_len != 0)
+    {
+        return Err(format!("op {index}: invalid extended operation {}", op.kind));
+    }
+    Ok(ValidatedOp::Extended { index, primary, detail })
+}
+
 enum ValidatedOp {
+    Extended { index: usize, primary: Option<Upload>, detail: Option<Upload> },
     Tint {
         color: [i32; 3],
         alpha: i32,
@@ -804,11 +873,12 @@ enum ValidatedOp {
     BlurMask(ValidatedBlurMask, *const u8),
 }
 
-fn op_texture_upload(op: &ValidatedOp) -> Option<(u64, u32, u32, *const u8)> {
+fn op_texture_upload(op: &ValidatedOp) -> Option<Upload> {
     match op {
         ValidatedOp::Picture(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
         ValidatedOp::Blur(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
         ValidatedOp::BlurMask(spec, ptr) => Some((spec.token, spec.tex_w, spec.tex_h, *ptr)),
+        ValidatedOp::Extended { primary, .. } => *primary,
         ValidatedOp::Tint { .. } => None,
     }
 }
@@ -1201,6 +1271,9 @@ fn validate_ops(
                     op.texture_rgba,
                 ));
             }
+            EF_RENDER_OP_WIPE | EF_RENDER_OP_EFFECT | EF_RENDER_OP_MESSAGE | EF_RENDER_OP_BACKDROP => {
+                out.push(extended_op(index, op, canvas_w, canvas_h)?);
+            }
             other => return Err(format!("op {index}: unsupported kind {other}")),
         }
     }
@@ -1211,7 +1284,7 @@ fn validate_ops(
 // GPU resources.
 // ---------------------------------------------------------------------------
 
-const LAYER_SHADER: &str = r#"
+const LAYER_SHADER: &str = concat!(r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 };
@@ -1242,6 +1315,7 @@ struct LayerParams {
 @group(0) @binding(0) var src_texture: texture_2d<f32>;
 @group(0) @binding(1) var picture_texture: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: LayerParams;
+@group(0) @binding(4) var detail_texture: texture_2d<f32>;
 
 fn to_u8(value: f32) -> u32 {
     return u32(round(clamp(value, 0.0, 1.0) * 255.0));
@@ -1624,7 +1698,31 @@ fn fs_blur_mask(input: VertexOutput) -> @location(0) vec4<f32> {
     );
     return pack_rgb(out_rgb);
 }
-"#;
+
+@fragment
+fn fs_message(input: VertexOutput) -> @location(0) vec4<f32> {
+    let pos = vec2<i32>(input.position.xy);
+    let background = vec3<u32>(round(textureLoad(src_texture, pos, 0).rgb * 255.0));
+    let plane = vec4<u32>(round(textureLoad(picture_texture, pos, 0) * 255.0));
+    return pack_rgb(min(vec3<u32>(255u), plane.rgb + (background * (255u - plane.a) + 127u) / 255u));
+}
+
+@fragment
+fn fs_backdrop(input: VertexOutput) -> @location(0) vec4<f32> {
+    let pos = vec2<i32>(input.position.xy);
+    var rgb = vec3<i32>(round(textureLoad(src_texture, pos, 0).rgb * 255.0));
+    let r = params.dst_rect;
+    if (all(pos >= r.xy) && all(pos < r.zw)) {
+        switch params.add_flags.w {
+            case 0: { rgb = vec3<i32>(255) - rgb; }
+            case 1: { rgb = vec3<i32>((76 * rgb.x + 150 * rgb.y + 29 * rgb.z) / 256); }
+            case 2: { rgb = (rgb * (clamp(params.color_alpha.rgb, vec3<i32>(0), vec3<i32>(100)) * 256 / 100)) / 256; }
+            default: { rgb = clamp(rgb + clamp(params.color_alpha.rgb, vec3<i32>(-255), vec3<i32>(255)), vec3<i32>(0), vec3<i32>(255)); }
+        }
+    }
+    return pack_rgb(vec3<u32>(rgb));
+}
+"#, include_str!("wipe.wgsl"), "\n", include_str!("effects.wgsl"));
 
 fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -1652,6 +1750,17 @@ fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            texture_entry(4),
         ],
     })
 }
@@ -1731,6 +1840,11 @@ pub struct LayerComposeState {
     picture_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     blur_mask_pipeline: wgpu::RenderPipeline,
+    wipe_pipeline: wgpu::RenderPipeline,
+    effect_pipeline: wgpu::RenderPipeline,
+    message_pipeline: wgpu::RenderPipeline,
+    backdrop_pipeline: wgpu::RenderPipeline,
+    empty_table: wgpu::Buffer,
     #[allow(dead_code)]
     dummy_texture: wgpu::Texture,
     dummy_view: wgpu::TextureView,
@@ -1775,6 +1889,15 @@ impl LayerComposeState {
             "fs_blur_mask",
             "emberfall-layer-blur-mask-pipeline",
         );
+        let build = |entry| create_layer_pipeline(device, &layout, &shader, entry, entry);
+        let wipe_pipeline = build("fs_wipe");
+        let effect_pipeline = build("fs_effect");
+        let message_pipeline = build("fs_message");
+        let backdrop_pipeline = build("fs_backdrop");
+        let empty_table = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("emberfall-empty-table"), size: 4,
+            usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
+        });
         let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("emberfall-layer-dummy-texture"),
             size: wgpu::Extent3d {
@@ -1797,6 +1920,11 @@ impl LayerComposeState {
             picture_pipeline,
             blur_pipeline,
             blur_mask_pipeline,
+            wipe_pipeline,
+            effect_pipeline,
+            message_pipeline,
+            backdrop_pipeline,
+            empty_table,
             dummy_texture,
             dummy_view,
             cache: Vec::new(),
@@ -1949,8 +2077,13 @@ impl LayerComposeState {
 
     /// Encodes the op chain into `encoder`. The result lives in
     /// `scene_texture(outcome.target_index)` after the encoder is submitted.
+    ///
+    /// # Safety
+    /// The caller owns every referenced texture, detail texture and lookup
+    /// table. Their aligned, immutable buffers must span the advertised pixel
+    /// or element counts and stay readable until this call returns.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_ops(
+    pub unsafe fn render_ops(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1966,29 +2099,27 @@ impl LayerComposeState {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         self.ensure_scene(device, width, height);
 
-        // Upload/cache all picture textures before encoding passes.
-        let mut texture_indices: Vec<Option<usize>> = vec![None; validated.len()];
+        // Hold the views themselves. Uploading a later op can evict an earlier
+        // cache entry and shift every index, especially with two wipe endpoints.
         let mut texture_uploads = 0u32;
         let mut texture_reused = 0u32;
-        for (index, op) in validated.iter().enumerate() {
-            if let Some((token, tex_w, tex_h, ptr)) = op_texture_upload(op) {
-                let bytes = (tex_w as usize)
-                    .checked_mul(tex_h as usize)
-                    .and_then(|pixels| pixels.checked_mul(4))
-                    .ok_or_else(|| "texture byte size overflow".to_string())?;
-                // SAFETY: the C++ caller guarantees `texture_rgba` points to
-                // texture_width * texture_height * 4 readable bytes for the
-                // duration of the call.
-                let data = unsafe { std::slice::from_raw_parts(ptr, bytes) };
-                let (slot, uploaded) =
-                    self.ensure_texture(device, queue, token, tex_w, tex_h, data);
-                if uploaded {
-                    texture_uploads += 1;
-                } else {
-                    texture_reused += 1;
-                }
-                texture_indices[index] = Some(slot);
+        let mut views = Vec::with_capacity(validated.len());
+        for op in &validated {
+            let detail = match op {
+                ValidatedOp::Extended { detail, .. } => *detail,
+                _ => None,
+            };
+            let mut pair = [None, None];
+            for (dst, upload) in pair.iter_mut().zip([op_texture_upload(op), detail]) {
+                let Some((token, w, h, ptr)) = upload else { continue };
+                // SAFETY: bounded RGBA extents were validated above. The renderer
+                // borrows both immutable buffers for this synchronous submission.
+                let data = unsafe { std::slice::from_raw_parts(ptr, w as usize * h as usize * 4) };
+                let (slot, uploaded) = self.ensure_texture(device, queue, token, w, h, data);
+                if uploaded { texture_uploads += 1; } else { texture_reused += 1; }
+                *dst = Some(self.cache[slot].view.clone());
             }
+            views.push(pair);
         }
 
         let scene = self.scene.as_ref().expect("scene targets exist");
@@ -2019,7 +2150,50 @@ impl LayerComposeState {
         let mut current = 0usize;
         for (index, op) in validated.iter().enumerate() {
             let mut params = LayerParams::default();
+            let mut table = None;
             let pipeline = match op {
+                ValidatedOp::Extended { index: raw_index, .. } => {
+                    let raw = &ops[*raw_index];
+                    params.op_meta = [raw.kind, width as i32, height as i32, raw.opacity];
+                    params.dst_rect = rect_values(raw.destination);
+                    params.src_rect = rect_values(raw.source);
+                    params.content_rect = rect_values(raw.content);
+                    params.color_alpha = [raw.color[0], raw.color[1], raw.color[2], raw.alpha];
+                    params.add_flags = [raw.add[0], raw.add[1], raw.add[2], raw.additive];
+                    params.tex_size = [raw.texture_width as i32, raw.texture_height as i32, raw.has_mask, 0];
+                    params.reserved = rect_values(raw.detail_content);
+                    let data = if raw.wipe_len == 0 {
+                        &[][..]
+                    } else {
+                        // SAFETY: extended_op verified alignment and bounded
+                        // length. The caller owns this table for this submission.
+                        unsafe { std::slice::from_raw_parts(raw.wipe_data, raw.wipe_len as usize) }
+                    };
+                    if raw.kind == EF_RENDER_OP_WIPE {
+                        let [kind, frame, total] = raw.color;
+                        let valid = if frame == 0 || frame == total {
+                            data.is_empty()
+                        } else {
+                            valid_wipe(kind, width, height, data)
+                        };
+                        if !valid { return Err(format!("invalid wipe table for type {kind}")); }
+                    }
+                    if !data.is_empty() {
+                        use wgpu::util::DeviceExt;
+                        table = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("emberfall-sampling-table"),
+                            // SAFETY: i32 is plain data with no padding.
+                            contents: unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) },
+                            usage: wgpu::BufferUsages::STORAGE,
+                        }));
+                    }
+                    match raw.kind {
+                        EF_RENDER_OP_WIPE => &self.wipe_pipeline,
+                        EF_RENDER_OP_MESSAGE => &self.message_pipeline,
+                        EF_RENDER_OP_BACKDROP => &self.backdrop_pipeline,
+                        _ => &self.effect_pipeline,
+                    }
+                }
                 ValidatedOp::Tint { color, alpha } => {
                     params.op_meta = [EF_RENDER_OP_TINT, width as i32, height as i32, 0];
                     params.color_alpha = [color[0], color[1], color[2], *alpha];
@@ -2069,10 +2243,8 @@ impl LayerComposeState {
                 mapped_at_creation: false,
             });
             queue.write_buffer(&params_buffer, 0, params.as_bytes());
-            let picture_view = match texture_indices[index] {
-                Some(slot) => &self.cache[slot].view,
-                None => &self.dummy_view,
-            };
+            let picture_view = views[index][0].as_ref().unwrap_or(&self.dummy_view);
+            let detail_view = views[index][1].as_ref().unwrap_or(&self.dummy_view);
             let src_view = &scene.views[current];
             let dst_view = &scene.views[1 - current];
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2094,6 +2266,14 @@ impl LayerComposeState {
                             offset: 0,
                             size: None,
                         }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: table.as_ref().unwrap_or(&self.empty_table).as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(detail_view),
                     },
                 ],
             });
@@ -2133,9 +2313,60 @@ mod tests {
     use super::*;
     use std::rc::Rc;
 
+    include!("wipe_tests.rs");
+    include!("effects_tests.rs");
+
+    #[test]
+    fn gpu_last_slot_sees_complete_dialogue_and_clipped_backdrop() {
+        let Some(mut gpu) = test_gpu() else { return };
+        let plane = [0u8, 0, 0, 0, 18, 20, 38, 91, 255, 1, 2, 255];
+        let mut ops = vec![tint_op([80, 61, 142], 255)];
+        for (mode, color) in [(0, [0; 3]), (1, [0; 3]), (2, [50, 73, 101]), (3, [-40, 7, 21])] {
+            ops.push(EfRenderLayerOp {
+                kind: EF_RENDER_OP_BACKDROP,
+                destination: EfRenderRect { x: 1, y: 0, width: 3, height: 1 },
+                additive: mode, color, ..Default::default()
+            });
+        }
+        ops.push(EfRenderLayerOp {
+            kind: EF_RENDER_OP_MESSAGE,
+            texture_width: 3, texture_height: 1,
+            texture_rgba: plane.as_ptr(), texture_token: 230,
+            ..Default::default()
+        });
+        ops.push(tint_op([0, 0, 0], 77));
+        let grey = (76 * 175 + 150 * 194 + 29 * 113) / 256;
+        let filtered = [grey / 2 - 40, (grey * 186) / 256 + 7, grey + 21];
+        let mut rgb = vec![80, 61, 142];
+        for (value, p) in filtered.iter().zip(&plane[4..7]) {
+            rgb.push((i32::from(*p) + (value * 164 + 127) / 255) as u8);
+        }
+        rgb.extend_from_slice(&plane[8..11]);
+        cpu_apply_tint(&mut rgb, 3, 1, [0; 3], 77);
+        assert_eq!(gpu_render(&mut gpu, 3, 1, &ops), rgb);
+    }
+
+    #[test]
+    fn gpu_eviction_does_not_change_an_earlier_op_in_the_same_frame() {
+        let Some(mut gpu) = test_gpu() else { return };
+        let count = MAX_CACHED_TEXTURES + 3;
+        let pixels: Vec<_> = (0..count).map(|i| [i as u8, (200-i) as u8, 67, 255]).collect();
+        let rect = EfRenderRect { x: 0, y: 0, width: 1, height: 1 };
+        let ops: Vec<_> = pixels.iter().enumerate().map(|(i, p)| EfRenderLayerOp {
+            kind: EF_RENDER_OP_PICTURE,
+            texture_rgba: p.as_ptr(), texture_token: (i+1) as u64,
+            texture_width: 1, texture_height: 1, content: rect, source: rect,
+            destination: EfRenderRect { x: i as i32, ..rect },
+            opacity: 100, ..Default::default()
+        }).collect();
+        let expected: Vec<_> = pixels.iter().flat_map(|p| p[..3].iter().copied()).collect();
+        assert_eq!(gpu_render(&mut gpu, count as u32, 1, &ops), expected);
+        assert!(gpu.state.cache.len() <= MAX_CACHED_TEXTURES);
+    }
+
     #[test]
     fn abi_layout_matches_c_header() {
-        assert_eq!(EF_RENDER_BACKEND_ABI, 1);
+        assert_eq!(EF_RENDER_BACKEND_ABI, 2);
         assert_eq!(std::mem::size_of::<EfRenderRect>(), 16);
         assert_eq!(std::mem::align_of::<EfRenderRect>(), 4);
         assert_eq!(std::mem::offset_of!(EfRenderRect, x), 0);
@@ -2143,7 +2374,12 @@ mod tests {
         assert_eq!(std::mem::offset_of!(EfRenderRect, width), 8);
         assert_eq!(std::mem::offset_of!(EfRenderRect, height), 12);
 
-        assert_eq!(std::mem::size_of::<EfRenderLayerOp>(), 128);
+        assert_eq!(std::mem::size_of::<EfRenderLayerOp>(), 176);
+        assert_eq!(std::mem::offset_of!(EfRenderLayerOp, wipe_data), 128);
+        assert_eq!(std::mem::offset_of!(EfRenderLayerOp, wipe_len), 136);
+        assert_eq!(std::mem::offset_of!(EfRenderLayerOp, detail_rgba), 144);
+        assert_eq!(std::mem::offset_of!(EfRenderLayerOp, detail_token), 152);
+        assert_eq!(std::mem::offset_of!(EfRenderLayerOp, detail_content), 160);
         assert_eq!(std::mem::align_of::<EfRenderLayerOp>(), 8);
         assert_eq!(std::mem::offset_of!(EfRenderLayerOp, kind), 0);
         assert_eq!(std::mem::offset_of!(EfRenderLayerOp, texture_rgba), 8);
@@ -2337,10 +2573,10 @@ mod tests {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("emberfall-layer-test-encoder"),
             });
-        let outcome = gpu
-            .state
-            .render_ops(&gpu.device, &gpu.queue, &mut encoder, width, height, ops)
-            .expect("render ops");
+        // SAFETY: the fixtures own the textures and tables for the entire call.
+        let outcome = unsafe {
+            gpu.state.render_ops(&gpu.device, &gpu.queue, &mut encoder, width, height, ops)
+        }.expect("render ops");
         gpu.queue.submit(Some(encoder.finish()));
         let rgba = read_rgba(
             &gpu.device,
@@ -3275,9 +3511,10 @@ mod tests {
         let mut bad = EfRenderLayerOp::default();
         bad.kind = 99;
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let result = gpu
-            .state
-            .render_ops(&gpu.device, &gpu.queue, &mut encoder, w, h, &[bad]);
+        // SAFETY: this deliberately unsupported operation has no input buffers.
+        let result = unsafe {
+            gpu.state.render_ops(&gpu.device, &gpu.queue, &mut encoder, w, h, &[bad])
+        };
         assert!(result.is_err());
     }
 

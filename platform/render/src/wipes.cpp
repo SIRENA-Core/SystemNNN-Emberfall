@@ -16,6 +16,9 @@ struct Wipe {
     const Surface* after;
     std::uint32_t frame,frames;
     int width,height;
+    // When requested, the same scan conversion supplies the GPU with small
+    // integer row descriptors instead of sampling the endpoint surfaces.
+    std::vector<std::int32_t>* geometry=nullptr;
 
     int scale(int length) const {
         return static_cast<int>((std::int64_t{length}*frame)/frames);
@@ -39,7 +42,7 @@ struct Wipe {
             std::memcpy(output.rgb.data()+offset(dx+left,dy+row),source.rgb.data()+offset(x+left,y+row),bytes);
     }
     void span(const Surface& source,int y,int left,int right) const {
-        if (right<=left) return;
+        if (geometry || right<=left) return;
         const auto at=offset(left,y);
         std::memcpy(output.rgb.data()+at,source.rgb.data()+at,static_cast<std::size_t>(right-left)*3);
     }
@@ -52,6 +55,10 @@ struct Wipe {
         for (int col=left;col<right;++col,dst+=3) std::memcpy(dst,rgb,3);
     }
     void edge(int y,int x,int gradient) const {
+        if (geometry) {
+            (*geometry)[static_cast<std::size_t>(y)]=x;
+            return;
+        }
         const int left=std::clamp(x,0,width),right=std::clamp(x+gradient,0,width);
         span(*after,y,0,left);
         span(*before,y,right,width);
@@ -127,6 +134,12 @@ void circle(Wipe wipe,bool reverse,bool warp) {
         const int span=square>0?static_cast<int>(std::sqrt(square)+0.5):0;
         const int left=std::max(0,cx-span);
         const int right=span>=cx && square>0 && !warp?wipe.width:std::min(wipe.width,cx+span);
+        if (wipe.geometry) {
+            const auto offset=static_cast<std::size_t>(y)*2;
+            (*wipe.geometry)[offset]=left;
+            (*wipe.geometry)[offset+1]=right;
+            continue;
+        }
         wipe.span(*wipe.before,y,0,left);
         if (warp) {
             // Warp uses the same mask as Circle but consumes both sources from
@@ -147,6 +160,10 @@ void clock(const Wipe& wipe) {
     const double tangent=count==quarter||count==third?cx+1:std::abs(std::tan(6.28318*count/total));
     for (int y=0;y<wipe.height;++y) {
         const int dx=static_cast<int>(std::min(static_cast<double>(cx),std::abs(y-cy)*tangent+0.5));
+        if (wipe.geometry) {
+            (*wipe.geometry)[static_cast<std::size_t>(y)]=dx;
+            continue;
+        }
         if (count<=quarter) {
             const int end=y<=cy?cx+dx:cx;
             wipe.span(*wipe.before,y,0,cx);
@@ -221,6 +238,10 @@ void gravity(const Wipe& wipe,bool move_old) {
         height=velocity*t/9.0-gravity*t*t/2.0;
     }
     const int offset=std::clamp(static_cast<int>(height+0.5),0,wipe.height);
+    if (wipe.geometry) {
+        (*wipe.geometry)[0]=offset;
+        return;
+    }
     if (move_old) {
         wipe.rectangle(*wipe.before,0,0,wipe.width,offset,0,wipe.height-offset);
         wipe.rectangle(*wipe.after,0,0,wipe.width,wipe.height-offset,0,0);
@@ -238,6 +259,10 @@ void raster(const Wipe& wipe,bool black_edges) {
     for (int y=0;y<wipe.height;++y) {
         const double phase=(y+10.0*wipe.frame)*radians;
         const int displacement=std::clamp(static_cast<int>(std::cos(phase)*amplitude+0.5),1-wipe.width,wipe.width-1);
+        if (wipe.geometry) {
+            (*wipe.geometry)[static_cast<std::size_t>(y)]=displacement;
+            continue;
+        }
         const int left=std::max(0,-displacement),right=wipe.width-std::max(0,displacement);
         wipe.rectangle(source,std::max(0,displacement),y,right-left,1,left,y);
         if (!black_edges) {
@@ -253,13 +278,20 @@ void raster(const Wipe& wipe,bool black_edges) {
 
 template<std::size_t N>
 void shape_row(const Wipe& wipe,int y,const std::array<int,N>& lengths) {
+    static_assert(N==2 || N==4);
     int x=0;
     bool reveal=false;
+    std::size_t offset=static_cast<std::size_t>(y)*4;
     for (const int length:lengths) {
         const int end=std::min(wipe.width,x+std::max(0,length));
-        wipe.span(reveal?*wipe.after:*wipe.before,y,x,end);
+        if (wipe.geometry) (*wipe.geometry)[offset++]=end;
+        else wipe.span(reveal?*wipe.after:*wipe.before,y,x,end);
         x=end;
         reveal=!reveal;
+    }
+    if (wipe.geometry && N==2) {
+        (*wipe.geometry)[offset]=x;
+        (*wipe.geometry)[offset+1]=x;
     }
     wipe.span(*wipe.before,y,x,wipe.width);
 }
@@ -411,7 +443,7 @@ struct ShardEdge {
 
 void shatter(Wipe wipe,bool reverse) {
     if (reverse) wipe.reverse();
-    wipe.rectangle(*wipe.after,0,0,wipe.width,wipe.height,0,0);
+    if (!wipe.geometry) wipe.rectangle(*wipe.after,0,0,wipe.width,wipe.height,0,0);
     std::array<Point,default_shard_mesh.vertices.size()> vertices{};
     for (std::size_t i=0;i<vertices.size();++i)
         vertices[i]=scale_shard_vertex(default_shard_mesh.vertices[i],wipe.width,wipe.height);
@@ -448,7 +480,23 @@ void shatter(Wipe wipe,bool reverse) {
         if (right.height()==0) --right.index;
         for (int sy=top;sy<=bottom && sy+dy<wipe.height;++sy) {
             const int from=left.x(),to=right.x();
-            if (to>from && sy+dy>=0) wipe.rectangle(*wipe.before,from,sy,to-from+1,1,from+dx,sy+dy);
+            if (to>from && sy+dy>=0) {
+                if (wipe.geometry) {
+                    // Each row points at its last painted shard. Walking the
+                    // linked spans backwards reproduces overlap priority.
+                    const int first=std::max({0,from+dx,dx});
+                    const int end=std::min({wipe.width,to+1+dx,wipe.width+dx});
+                    if (first<end) {
+                        auto& data=*wipe.geometry;
+                        const auto row=static_cast<std::size_t>(sy+dy);
+                        const int next=data[row];
+                        data[row]=static_cast<std::int32_t>(data.size());
+                        data.insert(data.end(),{next,first,end,dx,sy});
+                    }
+                } else {
+                    wipe.rectangle(*wipe.before,from,sy,to-from+1,1,from+dx,sy+dy);
+                }
+            }
             left.advance();
             right.advance();
             if (sy==bottom-1 && (!left.height() || !right.height())) {
@@ -512,8 +560,9 @@ void random_strip(const Wipe& wipe) {
     // resuming mid-wipe recreates the same samples independently of draw order.
     auto seed=random_at(static_cast<std::uint64_t>(wipe.frame)*static_cast<unsigned>(wipe.height));
     for (int y=0;y<wipe.height;++y) {
-        const auto& source=next_random(seed)%wipe.frames<wipe.frame?*wipe.after:*wipe.before;
-        wipe.span(source,y,0,wipe.width);
+        const bool reveal=next_random(seed)%wipe.frames<wipe.frame;
+        if (wipe.geometry) (*wipe.geometry)[static_cast<std::size_t>(y)]=reveal;
+        else wipe.span(reveal?*wipe.after:*wipe.before,y,0,wipe.width);
     }
 }
 
@@ -601,7 +650,7 @@ int square_scale(int extent,std::uint32_t elapsed,std::uint32_t duration) {
 
 void slots(const Wipe& wipe,int count,bool horizontal) {
     if (wipe.frame>=wipe.frames-1U) {
-        wipe.rectangle(*wipe.after,0,0,wipe.width,wipe.height,0,0);
+        if (!wipe.geometry) wipe.rectangle(*wipe.after,0,0,wipe.width,wipe.height,0,0);
         return;
     }
     constexpr std::array<int,5> turns{2,3,5,4,1};
@@ -616,6 +665,10 @@ void slots(const Wipe& wipe,int count,bool horizontal) {
         int position=square_scale((turns[static_cast<std::size_t>(i)]*2+1)*length,elapsed,duration)%revolution;
         if (i%2) position=-position;
         position=(position+length+revolution)%revolution;
+        if (wipe.geometry) {
+            (*wipe.geometry)[static_cast<std::size_t>(i)]=position;
+            continue;
+        }
         const auto band=[&](const Surface& source,int shift) {
             if (horizontal) wipe.rectangle(source,0,start,length,size,shift,start);
             else wipe.rectangle(source,start,0,size,length,start,shift);
@@ -697,10 +750,70 @@ void double_pointed_edge(Wipe wipe,bool reverse) {
         wipe.span(*wipe.after,y,right,wipe.width);
     }
 }
+
+// Keep the CPU and GPU on precisely the same scanline boundaries, including
+// double-precision trig, CRT random sequences and shard rasterization. A
+// non-null geometry target records boundaries only, without a pixel pass.
+bool scan_wipe(const Wipe& wipe,int type) {
+    const auto rows=static_cast<std::size_t>(wipe.height);
+    const auto allocate=[&](std::size_t count) {
+        if (wipe.geometry) wipe.geometry->assign(count,0);
+    };
+    if (type>=6 && type<=8) {
+        allocate(2*rows);
+        circle(wipe,type==7,type==8);
+    } else if (type==9) {
+        allocate(rows);
+        clock(wipe);
+    } else if (type==23 || type==73) {
+        allocate(1);
+        gravity(wipe,type==73);
+    } else if (type==24 || type==25 || (type>=48 && type<=53)) {
+        allocate(rows);
+        gaza(wipe,type==25 || type>=51,type<48?0:64<<((type-48)%3));
+    } else if (type==26 || type==27) {
+        allocate(rows);
+        raster(wipe,type==27);
+    } else if ((type>=28 && type<=33) || type==78 || type==79) {
+        allocate(4*rows);
+        if (type<=29) star(wipe,type==29);
+        else if (type<=31) heart(wipe,type==31);
+        else turning_star(wipe,type%2!=0,type>=78);
+    } else if (type==34 || type==35) {
+        allocate(rows);
+        shatter(wipe,type==35);
+    } else if (type==36 || type==37 || (type>=54 && type<=59)) {
+        allocate(rows);
+        beach(wipe,type==37 || type>=57,type<54?0:64<<((type-54)%3));
+    } else if (type==39) {
+        allocate(rows);
+        random_strip(wipe);
+    } else if ((type>=69 && type<=72) || (type>=74 && type<=77)) {
+        const int count=type>=74?type-72:type-67;
+        allocate(static_cast<std::size_t>(count));
+        slots(wipe,count,type>=74);
+    } else {
+        return false;
+    }
+    return true;
+}
 }
 
 bool supports_wipe(int type) noexcept {
     return type>=0&&type<=95;
+}
+
+bool prepare_wipe_data(std::vector<std::int32_t>& data,unsigned width,unsigned height,
+                       int type,std::uint32_t frame,std::uint32_t frames) {
+    data.clear();
+    if (!supports_wipe(type) || frame>frames || frames>65535 || !width || !height ||
+        width>max_dimension || height>max_dimension ||
+        static_cast<std::uint64_t>(width)*height>max_pixels) return false;
+    if (frame==0 || frame==frames) return true;
+    Surface unused{};
+    scan_wipe({unused,&unused,&unused,frame,frames,static_cast<int>(width),
+               static_cast<int>(height),&data},type);
+    return true;
 }
 
 void draw_wipe(Surface& output,const Surface& before,const Surface& after,int type,
@@ -717,34 +830,20 @@ void draw_wipe(Surface& output,const Surface& before,const Surface& after,int ty
     if (frame==0 || frame>=frames) {
         const auto& image=frame>=frames?after:before;
         std::copy(image.rgb.begin(),image.rgb.end(),output.rgb.begin());
-    } else if (type==1||type==2) curtain(wipe,type==2);
+    } else if (scan_wipe(wipe,type)) return;
+    else if (type==1||type==2) curtain(wipe,type==2);
     else if (type==3) zebra(wipe);
     else if (type==4||type==5) slide(wipe,type==5);
-    else if (type>=6&&type<=8) circle(wipe,type==7,type==8);
-    else if (type==9) clock(wipe);
     else if (type>=10&&type<=17) move(wipe,type);
     else if (type>=18&&type<=21) door(wipe,type);
     else if (type==22) paint_over(wipe);
-    else if (type==23||type==73) gravity(wipe,type==73);
-    else if (type==24||type==25) gaza(wipe,type==25,0);
-    else if (type==26||type==27) raster(wipe,type==27);
-    else if (type==28||type==29) star(wipe,type==29);
-    else if (type==30||type==31) heart(wipe,type==31);
-    else if (type==32||type==33||type==78||type==79) turning_star(wipe,type%2!=0,type>=78);
-    else if (type==34||type==35) shatter(wipe,type==35);
-    else if (type==36||type==37) beach(wipe,type==37,0);
     else if (type==38) mosaic(wipe);
-    else if (type==39) random_strip(wipe);
     else if (type==40) add(wipe);
     else if (type==41) turn_page(wipe);
     else if (type>=42&&type<=47) blinds(wipe,type-42);
-    else if (type>=48&&type<=53) gaza(wipe,type>=51,64<<((type-48)%3));
-    else if (type>=54&&type<=59) beach(wipe,type>=57,64<<((type-54)%3));
     else if (type==60) multiply(wipe);
     else if (type>=61&&type<=64) push(wipe,type-61);
     else if (type>=65&&type<=68) diagonal(wipe,type-65);
-    else if (type>=69&&type<=72) slots(wipe,type-67,false);
-    else if (type>=74&&type<=77) slots(wipe,type-72,true);
     else if (type>=80&&type<=83) zoom(wipe,type-80);
     else if (type>=84&&type<=87) center(wipe,type%2!=0,type>=86);
     else if (type>=88&&type<=93) pointed_edge(wipe,type==89||type>=92,type<90?0:(type%2?256:64));

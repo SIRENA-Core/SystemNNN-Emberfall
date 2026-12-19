@@ -18,4 +18,16 @@ if(BUILD_TESTING)
     target_link_libraries(emberfall-render-tests PRIVATE emberfall-render)
     add_test(NAME emberfall-render-behavior COMMAND emberfall-render-tests)
     set_tests_properties(emberfall-render-behavior PROPERTIES TIMEOUT 30)
+
+    # Host-only inputs for the Rust software/GPU differential tests.
+    foreach(kind effect wipe)
+        add_executable(emberfall-${kind}-reference EXCLUDE_FROM_ALL tests/${kind}_reference.cpp)
+        target_link_libraries(emberfall-${kind}-reference PRIVATE emberfall-render)
+        target_include_directories(emberfall-${kind}-reference PRIVATE ../../core/include)
+    endforeach()
+
+    add_executable(emberfall-gpu-wipe-tests tests/gpu_wipe_tests.cpp)
+    target_link_libraries(emberfall-gpu-wipe-tests PRIVATE emberfall-render)
+    add_test(NAME emberfall-gpu-wipe-routing COMMAND emberfall-gpu-wipe-tests)
+    set_tests_properties(emberfall-gpu-wipe-routing PROPERTIES TIMEOUT 30)
 endif()

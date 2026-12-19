@@ -214,6 +214,20 @@ StoryCompositor::PresentOutcome StoryCompositor::present(GameSession& game,bool 
     skip_ticks_=0;
     fallback_logged_=false;
     has_expected_key_=false;
+    // A plain DRAW or an overlap still has a GPU scene, even without a
+    // dialogue plane. Do not acknowledge it before the swapchain accepts it.
+    if (use_mailbox && gpu_submit && (game.state().wait==Wait::Draw || game.state().wait==Wait::Overlap)) {
+        const auto gpu=game.prepare_gpu_story_frame();
+        if (gpu.eligible && gpu_submit(gpu)) {
+            game.after_present_gpu();
+            has_presented_=true;
+            presented_with_plane_=false;
+            pending_retry_=false;
+            presented_key_=expected;
+            presented_revision_=snap.revision;
+            return PresentOutcome::Presented;
+        }
+    }
     const auto& frame=override_surface ? *override_surface : game.surface();
     if (!submit(frame)) {
         pending_retry_=true;

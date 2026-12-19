@@ -8,7 +8,7 @@
 //! `Java_com_tyranor_runtime_systemnnn_*` JNI symbols as generated thin
 //! trampolines (`legacy_trampolines.rs`) that forward unchanged to the legacy
 //! C++ JNI implementation compiled with `EF_LEGACY_JNI` (`ef_legacy_*`).
-//! Presentation still goes through the legacy C++ software path.
+//! Story frames use the wgpu compositor with a software fallback.
 //! All panics are caught at the JNI boundary.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -73,7 +73,7 @@ pub unsafe extern "C" fn ef_android_wgpu_present_story(
 /// `emberfall-gpu::layer_compose`). Returns 1 on success, 0 on fallback.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub unsafe extern "C" fn ef_android_wgpu_present_story_ops(
+pub unsafe extern "C" fn ef_android_wgpu_present_story_ops_v2(
     window: *mut std::ffi::c_void,
     width: u32,
     height: u32,
@@ -95,6 +95,58 @@ pub unsafe extern "C" fn ef_android_wgpu_present_story_ops(
             has_plane,
             floating_rgba,
             plane_revision,
+        )
+    }
+}
+
+/// Compatibility entry point for Android hosts built with the original
+/// LP64 128-byte operation. ABI 2 uses a separate symbol and only appends fields.
+///
+/// # Safety
+/// The GPU presenter requires a live window and valid pixel buffers. Each
+/// operation must be a readable ABI 1 record with its original texture lifetime.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn ef_android_wgpu_present_story_ops(
+    window: *mut std::ffi::c_void,
+    width: u32,
+    height: u32,
+    ops: *const u8,
+    op_count: u32,
+    plane_rgba: *const u8,
+    has_plane: u32,
+    floating_rgba: *const u8,
+    plane_revision: u64,
+) -> i32 {
+    use emberfall_gpu::EfRenderLayerOp;
+    const LEGACY_SIZE: usize = std::mem::offset_of!(EfRenderLayerOp, wipe_data);
+    if op_count > 65536 || (op_count != 0 && ops.is_null()) {
+        return 0;
+    }
+    let mut expanded = Vec::new();
+    if expanded.try_reserve_exact(op_count as usize).is_err() {
+        return 0;
+    }
+    for i in 0..op_count as usize {
+        let mut op = EfRenderLayerOp::default();
+        // SAFETY: the old record is precisely the common prefix (including
+        // alignment padding), and the new tail remains zero-initialised.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                ops.add(i * LEGACY_SIZE),
+                std::ptr::addr_of_mut!(op).cast::<u8>(),
+                LEGACY_SIZE,
+            );
+        }
+        if !(1..=4).contains(&op.kind) {
+            return 0;
+        }
+        expanded.push(op);
+    }
+    unsafe {
+        ef_android_wgpu_present_story_ops_v2(
+            window, width, height, expanded.as_ptr(), op_count,
+            plane_rgba, has_plane, floating_rgba, plane_revision,
         )
     }
 }

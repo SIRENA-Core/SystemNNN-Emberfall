@@ -88,6 +88,10 @@ void advance(Layer& layer,int width,int height,Point cursor={-1,-1});
 int animation_frame(const Layer& layer,bool off);
 void draw(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const Surface& saved,
           bool background,const AnimationTexture& animation={},bool animation_off=false,bool speaking=false);
+// Emit only stateless drawing commands. Animation and simulation stay on the CPU.
+bool emit_gpu(std::vector<GpuLayerOp>& ops,const std::array<Layer,32>& layers,unsigned slot,
+              int width,int height,bool background,const AnimationTexture& animation={},
+              bool animation_off=false,bool speaking=false,const std::shared_ptr<const Texture>& saved={});
 double progress(double tick,int length,int type,int delay);
 void paint(Surface& out,const Texture& texture,Rect src,Rect dst,int percent,
            std::array<int,3> add,bool alpha);

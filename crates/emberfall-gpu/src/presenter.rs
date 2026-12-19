@@ -90,6 +90,43 @@ struct Core {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    max_dimension: u32,
+    max_table_bytes: u64,
+}
+
+/// All pipelines are graphics-only, but the layer fragment shader reads
+/// three textures, one uniform and a read-only storage buffer (wipe table).
+/// Never request more than the adapter supports, even for unused limits such
+/// as compute workgroups, which some Android GLES drivers report as zero.
+fn presenter_limits(
+    available: &wgpu::Limits,
+    flags: wgpu::DownlevelFlags,
+    width: u32,
+    height: u32,
+) -> Result<wgpu::Limits, String> {
+    let limits = wgpu::Limits::default().or_worse_values_from(available);
+    if !flags.contains(wgpu::DownlevelFlags::FRAGMENT_STORAGE)
+        || limits.max_storage_buffers_in_fragment_stage < 1
+        || limits.max_storage_buffers_per_shader_stage < 1
+        || limits.max_storage_buffer_binding_size < 4
+    {
+        return Err("fragment storage buffer unavailable".into());
+    }
+    if limits.max_bind_groups < 1
+        || limits.max_bindings_per_bind_group < 5
+        || limits.max_sampled_textures_per_shader_stage < 3
+        || limits.max_uniform_buffers_per_shader_stage < 1
+        || limits.max_uniform_buffer_binding_size < 128
+        || limits.max_buffer_size < 128
+        || limits.max_samplers_per_shader_stage < 1
+        || limits.max_color_attachments < 1
+    {
+        return Err("insufficient graphics resources for layer composition".into());
+    }
+    if width.max(height) > limits.max_texture_dimension_2d {
+        return Err(format!("frame {width}x{height} exceeds texture limit"));
+    }
+    Ok(limits)
 }
 
 /// Per-frame RGB8 source texture, rebuilt when the frame size changes.
@@ -229,6 +266,9 @@ impl Stats {
 struct Presenter {
     core: Option<Core>,
     active: Option<WindowSurface>,
+    /// ANativeWindow_lock takes ownership on software fallback. Do not try
+    /// to attach a GPU surface to that window again before its release.
+    software_window: Option<usize>,
     /// Set when GPU initialization failed once: later frames return 0
     /// immediately so C++ stays on the software path without retrying.
     disabled: bool,
@@ -240,6 +280,7 @@ impl Presenter {
         Self {
             core: None,
             active: None,
+            software_window: None,
             disabled: false,
             stats: Stats::new(),
         }
@@ -278,10 +319,16 @@ impl Presenter {
     /// Lazily creates the device and binds (or rebinds) the per-window state.
     /// Returns false when GPU presentation is unavailable for this frame.
     fn ensure_active(&mut self, window: *mut c_void, width: u32, height: u32) -> bool {
-        if self.disabled {
+        let window_addr = window as usize;
+        if self.disabled || self.software_window == Some(window_addr) {
             return false;
         }
-        let window_addr = window as usize;
+        if self.core.as_ref().is_some_and(|core| width.max(height) > core.max_dimension) {
+            self.active = None;
+            self.software_window = Some(window_addr);
+            self.stats.record_failure("frame exceeds device texture limit");
+            return false;
+        }
 
         if self.core.is_none() {
             match Self::init_all(window, width, height) {
@@ -316,6 +363,7 @@ impl Presenter {
                     true
                 }
                 Err(error) => {
+                    self.software_window = Some(window_addr);
                     self.stats.record_failure(&format!(
                         "surface init failed for window {window_addr:#x}: {error}"
                     ));
@@ -353,6 +401,10 @@ impl Presenter {
                 1
             }
             Err(error) => {
+                // A failed story pass can still use the RGB8 pipeline, but
+                // this is the last GPU attempt before C++ locks the window.
+                self.active = None;
+                self.software_window = Some(window as usize);
                 self.stats
                     .record_failure(&format!("present failed: {error}"));
                 0
@@ -443,6 +495,15 @@ impl Presenter {
         let outcome = {
             let core = self.core.as_ref().expect("core initialized");
             let active = self.active.as_mut().expect("surface initialized");
+            if ops.iter().any(|op| {
+                op.texture_width.max(op.texture_height) > core.max_dimension
+                    || op.detail_content.width.max(op.detail_content.height) > core.max_dimension as i32
+                    || u64::from(op.wipe_len) * 4 > core.max_table_bytes
+            }) {
+                active.clean_valid = false;
+                self.stats.record_failure("layer texture or table exceeds device limit");
+                return 0;
+            }
             active.present_story_ops(
                 &core.device,
                 &core.queue,
@@ -558,6 +619,9 @@ impl Presenter {
 
     fn release(&mut self, window: *mut c_void) {
         let addr = window as usize;
+        if self.software_window == Some(addr) {
+            self.software_window = None;
+        }
         if self
             .active
             .as_ref()
@@ -594,9 +658,33 @@ impl Presenter {
         width: u32,
         height: u32,
     ) -> Result<(Core, WindowSurface), String> {
+        // A multi-backend Instance can connect both Vulkan and EGL to the
+        // same Android buffer queue. Drop the entire failed attempt first.
+        let mut failures = Vec::new();
+        for backend in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                Self::init_backend(backend, window, width, height)
+            }));
+            let error = match result {
+                Ok(Ok(initialized)) => return Ok(initialized),
+                Ok(Err(error)) => error,
+                Err(_) => "backend initialization panicked".into(),
+            };
+            let message = format!("{backend:?}: {error}");
+            android_log::write(LOG_WARN, &message);
+            failures.push(message);
+        }
+        Err(failures.join("; "))
+    }
+
+    fn init_backend(
+        backend: wgpu::Backends,
+        window: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> Result<(Core, WindowSurface), String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            // Vulkan is preferred, GLES (ANGLE/emulator) is the fallback.
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends: backend,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = create_surface(&instance, window)?;
@@ -608,14 +696,32 @@ impl Presenter {
         }))
         .map_err(|error| format!("request_adapter: {error}"))?;
         let info = adapter.get_info();
+        let required_limits = presenter_limits(
+            &adapter.limits(),
+            adapter.get_downlevel_capabilities().flags,
+            width,
+            height,
+        )?;
+        let max_dimension = required_limits.max_texture_dimension_2d;
+        let max_table_bytes = required_limits.max_storage_buffer_binding_size
+            .min(required_limits.max_buffer_size);
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("emberfall-presenter"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_limits,
                 ..Default::default()
             }))
             .map_err(|error| format!("request_device: {error}"))?;
+        let core = Core {
+            instance,
+            adapter,
+            device,
+            queue,
+            max_dimension,
+            max_table_bytes,
+        };
+        let active = build_window_surface(&core, surface, window, width, height)?;
         android_log::write(
             LOG_INFO,
             &format!(
@@ -623,13 +729,6 @@ impl Presenter {
                 info.name, info.backend, info.device_type, info.driver, info.driver_info, info.vendor, info.device
             ),
         );
-        let core = Core {
-            instance,
-            adapter,
-            device,
-            queue,
-        };
-        let active = build_window_surface(&core, surface, window, width, height)?;
         Ok((core, active))
     }
 }
@@ -637,9 +736,23 @@ impl Presenter {
 static STATE: Mutex<Presenter> = Mutex::new(Presenter::new());
 
 fn lock_state() -> std::sync::MutexGuard<'static, Presenter> {
-    // Recover from a poisoned lock: the presenter state is plain data and a
-    // panic is already caught at the FFI boundary.
+    // Recover the guard after an unwind to detach the surface before
+    // returning control to ANativeWindow_lock.
     STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn disable_after_panic(entry: &str) -> i32 {
+    // Even driver teardown must not unwind through the C boundary.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut state = lock_state();
+        state.disabled = true;
+        let active = state.active.take();
+        let core = state.core.take();
+        android_log::write(LOG_ERROR, &format!("panic in {entry}; GPU presenter disabled"));
+        drop(active);
+        drop(core);
+    }));
+    0
 }
 
 /// Keeps the presenter entry points linked into the cdylib (called from
@@ -690,10 +803,7 @@ pub unsafe fn present_frame_ffi(
         present_entry(window, rgb, width, height)
     })) {
         Ok(value) => value,
-        Err(_) => {
-            android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present");
-            0
-        }
+        Err(_) => disable_after_panic("ef_android_wgpu_present"),
     }
 }
 
@@ -735,10 +845,7 @@ pub unsafe fn present_story_ffi(
         )
     })) {
         Ok(value) => value,
-        Err(_) => {
-            android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present_story");
-            0
-        }
+        Err(_) => disable_after_panic("ef_android_wgpu_present_story"),
     }
 }
 
@@ -780,10 +887,7 @@ pub unsafe fn present_story_ops_ffi(
         )
     })) {
         Ok(value) => value,
-        Err(_) => {
-            android_log::write(LOG_ERROR, "panic caught in ef_android_wgpu_present_story_ops");
-            0
-        }
+        Err(_) => disable_after_panic("ef_android_wgpu_present_story_ops"),
     }
 }
 
@@ -810,10 +914,7 @@ pub unsafe fn readback_clean_ffi(
         state.readback_clean(out_rgb, len, out_width, out_height)
     })) {
         Ok(value) => value,
-        Err(_) => {
-            android_log::write(LOG_ERROR, "panic caught in ef_android_gpu_readback_clean");
-            0
-        }
+        Err(_) => disable_after_panic("ef_android_gpu_readback_clean"),
     }
 }
 
@@ -1062,6 +1163,7 @@ fn build_window_surface(
         alpha_mode,
         view_formats: Vec::new(),
     };
+    let validation = core.device.push_error_scope(wgpu::ErrorFilter::Validation);
     surface.configure(&core.device, &config);
 
     let layout = core
@@ -1120,6 +1222,9 @@ fn build_window_surface(
     upload_rgba8(&core.queue, &dummy_texture, &[0, 0, 0, 0], 1, 1);
     let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let layer = LayerComposeState::new(&core.device);
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("surface or pipeline validation: {error}"));
+    }
 
     android_log::write(
         LOG_INFO,
@@ -1237,6 +1342,9 @@ fn readback_texture_rgb(
     let buffer_size = (padded as u64)
         .checked_mul(height as u64)
         .ok_or_else(|| "readback buffer size overflow".to_string())?;
+    if buffer_size > device.limits().max_buffer_size {
+        return Err("readback exceeds device buffer limit".into());
+    }
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("emberfall-clean-readback"),
         size: buffer_size,
@@ -1583,9 +1691,11 @@ impl WindowSurface {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("emberfall-story-ops-encoder"),
         });
-        let layer_outcome = self
-            .layer
-            .render_ops(device, queue, &mut encoder, width, height, ops)?;
+        // SAFETY: the C++ owner retains all op buffers until this synchronous
+        // present call returns. No CPU pointer is retained by the cache.
+        let layer_outcome = unsafe {
+            self.layer.render_ops(device, queue, &mut encoder, width, height, ops)?
+        };
         let scene_view = self.layer.scene_view(layer_outcome.target_index);
         let (outcome, frame) = finish_story_present(
             device,
@@ -1869,4 +1979,42 @@ fn finish_story_present(
         },
         frame,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphics_limits_accept_zero_compute_and_smaller_textures() {
+        let available = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 0,
+            max_compute_invocations_per_workgroup: 0,
+            max_texture_dimension_2d: 4096,
+            max_storage_buffers_in_fragment_stage: 1,
+            max_storage_buffers_per_shader_stage: 1,
+            max_storage_buffers_in_vertex_stage: 1,
+            ..Default::default()
+        };
+        let flags = wgpu::DownlevelFlags::FRAGMENT_STORAGE;
+        let limits = presenter_limits(&available, flags, 1280, 720).unwrap();
+        assert!(limits.check_limits(&available));
+        assert_eq!(limits.max_compute_workgroups_per_dimension, 0);
+        assert_eq!(limits.max_storage_buffers_in_fragment_stage, 1);
+        assert!(presenter_limits(&available, flags, 4097, 720).is_err());
+    }
+
+    #[test]
+    fn graphics_limits_require_layer_shader_resources() {
+        let flags = wgpu::DownlevelFlags::FRAGMENT_STORAGE;
+        assert!(presenter_limits(&wgpu::Limits::default(), wgpu::DownlevelFlags::empty(), 800, 600).is_err());
+        for available in [
+            wgpu::Limits { max_storage_buffers_in_fragment_stage: 0, ..Default::default() },
+            wgpu::Limits { max_sampled_textures_per_shader_stage: 2, ..Default::default() },
+            wgpu::Limits { max_uniform_buffers_per_shader_stage: 0, ..Default::default() },
+            wgpu::Limits { max_uniform_buffer_binding_size: 127, ..Default::default() },
+        ] {
+            assert!(presenter_limits(&available, flags, 800, 600).is_err());
+        }
+    }
 }

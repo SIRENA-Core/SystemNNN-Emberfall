@@ -4,8 +4,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace emberfall::render {
+// Integer-only wipes run entirely in the shader. Others share the software
+// rasterizer's scanline geometry (never pixels) to preserve its rounding.
+bool prepare_wipe_data(std::vector<std::int32_t>& data, unsigned width, unsigned height,
+                       int type, std::uint32_t frame, std::uint32_t frames);
+
 inline constexpr int shard_extent = 1024;
 
 inline constexpr auto default_shard_mesh = [] {

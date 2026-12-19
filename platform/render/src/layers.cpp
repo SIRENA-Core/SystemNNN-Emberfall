@@ -312,35 +312,11 @@ bool reads_capture(const Layer& layer) {
     default: return false;
     }
 }
-void draw(Surface& out,const std::array<Layer,32>& slots,unsigned slot,unsigned screen_slot,const Surface& saved,Surface& save_target,
-          const Layers::TextureReader& animation,bool animation_off,bool speaking,bool chart=false) {
-    const auto& l=slots[slot];
-    if (!l.enabled || l.effect==66) return; // BUFFER keeps the picture available without drawing the slot.
-    const bool background=slot<4 || slot+1==screen_slot;
-    if (effects::known(l.effect) || (chart && l.effect==0)) {
-        effects::draw(out,slots,slot,saved,background,animation,animation_off,speaking); return;
-    }
+// Geometry and animation decisions belong to the engine, independent of
+// whether pixels are painted immediately or encoded into an operation list.
+template<class Paint,class Shift>
+bool draw_basic(const Layer& l,const Surface& out,bool background,Paint paint,Shift shift) {
     const int duration=duration_of(l);
-    if (l.effect==73) { draw_capture_picture(out,l); save_target=out; return; }
-    if (l.effect==54) { tint(out,color(l,1),255); return; }
-    if ((l.effect==10 || l.effect==11 || l.effect==17) && l.texture) {
-        Rect src=l.source;
-        auto dst=effects::destination(l);
-        src.width=std::min(src.width,dst.width); src.height=std::min(src.height,dst.height);
-        picture(out,*l.texture,src,{dst.x,dst.y,src.width,src.height},
-                100,{},!background && !l.opaque);
-    }
-    if (l.effect==10 || l.effect==11) {
-        const double f=curve(l.count,duration,arg(l,4),arg(l,5));
-        tint(out,color(l,1),extent(255*(l.effect==10 ? 1-f : f))); return;
-    }
-    if (l.effect==17) {
-        const auto on=std::max(0,arg(l,1,1)),off=std::max(0,arg(l,2,on));
-        const auto period=std::max<std::int64_t>(1,std::int64_t{on}+off);
-        if (l.count>=static_cast<unsigned>(duration) || l.count%period<on) tint(out,color(l,3,255),255);
-        return;
-    }
-    if (l.effect==2 && !saved.rgb.empty() && (l.count || arg(l,4))) { out=saved; return; }
     int shake_x=0, shake_y=0;
     if (l.effect==100) {
         const double strength=arg(l,11) ? curve(l.count,duration,arg(l,12),arg(l,13)) : 1.0;
@@ -350,12 +326,9 @@ void draw(Surface& out,const std::array<Layer,32>& slots,unsigned slot,unsigned 
             return extent(amplitude*strength*(1.0-std::abs(p-50.0)/25.0));
         };
         shake_x=wave(arg(l,1,20),arg(l,3,25)); shake_y=wave(arg(l,2),arg(l,4,25));
-        if (arg(l,5)==1) { shift_screen(out,shake_x,shake_y,color(l,8),arg(l,7)!=0); return; }
+        if (arg(l,5)==1) return shift(shake_x,shake_y,color(l,8),arg(l,7)!=0);
     }
-    if (!l.texture) {
-        if (l.effect==2) tint(out,color(l,1),255);
-        return;
-    }
+    if (!l.texture) return true;
     const auto& tex=*l.texture;
     Rect dst=effects::destination(l);
     Rect src=l.source;
@@ -414,7 +387,57 @@ void draw(Surface& out,const std::array<Layer,32>& slots,unsigned slot,unsigned 
     } else if (l.effect==100) {
         dst.x+=shake_x; dst.y+=shake_y;
     }
-    picture(out,tex,src,dst,opacity,add,use_alpha&&!l.opaque);
+    return paint(dst,src,opacity,add,use_alpha&&!l.opaque);
+}
+void draw(Surface& out,const std::array<Layer,32>& slots,unsigned slot,unsigned screen_slot,Surface& saved,
+          std::shared_ptr<const Texture>* capture_cache,
+          const Layers::TextureReader& animation,bool animation_off,bool speaking,bool chart=false) {
+    const auto& l=slots[slot];
+    if (!l.enabled || l.effect==66) return; // BUFFER keeps the picture available without drawing the slot.
+    const bool background=slot<4 || slot+1==screen_slot;
+    if (effects::known(l.effect) || (chart && l.effect==0)) {
+        effects::draw(out,slots,slot,saved,background,animation,animation_off,speaking); return;
+    }
+    const int duration=duration_of(l);
+    if (l.effect==73) {
+        draw_capture_picture(out,l);
+        // Suppress side effects for previews. A deferred GPU GET is committed
+        // once, at its original slot, before a later frame can read it.
+        if (capture_cache) {
+            saved=out;
+            capture_cache->reset();
+        }
+        return;
+    }
+    if (l.effect==54) { tint(out,color(l,1),255); return; }
+    if ((l.effect==10 || l.effect==11 || l.effect==17) && l.texture) {
+        Rect src=l.source;
+        auto dst=effects::destination(l);
+        src.width=std::min(src.width,dst.width); src.height=std::min(src.height,dst.height);
+        picture(out,*l.texture,src,{dst.x,dst.y,src.width,src.height},
+                100,{},!background && !l.opaque);
+    }
+    if (l.effect==10 || l.effect==11) {
+        const double f=curve(l.count,duration,arg(l,4),arg(l,5));
+        tint(out,color(l,1),extent(255*(l.effect==10 ? 1-f : f))); return;
+    }
+    if (l.effect==17) {
+        const auto on=std::max(0,arg(l,1,1)),off=std::max(0,arg(l,2,on));
+        const auto period=std::max<std::int64_t>(1,std::int64_t{on}+off);
+        if (l.count>=static_cast<unsigned>(duration) || l.count%period<on) tint(out,color(l,3,255),255);
+        return;
+    }
+    if (l.effect==2 && !saved.rgb.empty() && (l.count || arg(l,4))) { out=saved; return; }
+    if (l.effect==2 && !l.texture) { tint(out,color(l,1),255); return; }
+    draw_basic(l,out,background,
+        [&](Rect dst,Rect src,int opacity,Color add,bool alpha) {
+            picture(out,*l.texture,src,dst,opacity,add,alpha);
+            return true;
+        },
+        [&](int x,int y,Color fill,bool flag) {
+            shift_screen(out,x,y,fill,flag);
+            return true;
+        });
 }
 } // namespace
 
@@ -465,8 +488,8 @@ void Layers::clear_all() {
     story_output_={};
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
-    gpu_ops_.clear();
-    gpu_pending_slots_={};
+    gpu_wipe_ops_.clear();
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     // Script mutations do not erase the frame that is still on screen.
 }
 void Layers::bind(unsigned slot,std::shared_ptr<const Texture> texture,bool preload) {
@@ -670,7 +693,7 @@ void ScreenLayerFrame::composite(Byte* pixels,std::size_t stride,bool show_backd
     const auto& state=layer.effect_state;
     const bool once_drawn=state && state->once_drawn;
     if (captures_screen()) draw_capture_picture(output_,layer);
-    else if (draw_last_) draw(output_,slots_,screen_slot_,screen_slot_,saved_,saved_,animation,animation_off_,speaking_);
+    else if (draw_last_) draw(output_,slots_,screen_slot_,screen_slot_,saved_,nullptr,animation,animation_off_,speaking_);
     if (state) state->once_drawn=once_drawn;
     const auto* rgb=output_.rgb.data();
     for (unsigned y=0;y<height();++y) {
@@ -683,7 +706,7 @@ void ScreenLayerFrame::composite(Byte* pixels,std::size_t stride,bool show_backd
 }
 
 void Layers::set_message_plane(std::shared_ptr<const MessagePlane> plane,MessageDecoration backdrop,
-                               bool draw_screen_slot) {
+                               bool draw_screen_slot,std::vector<GpuLayerOp> backdrop_ops) {
     const bool had_backdrop=static_cast<bool>(message_backdrop_);
     const bool has_backdrop=static_cast<bool>(backdrop);
     const bool plane_identity_changed=!message_plane_active_ || message_plane_!=plane;
@@ -691,6 +714,7 @@ void Layers::set_message_plane(std::shared_ptr<const MessagePlane> plane,Message
         had_backdrop || has_backdrop || message_draw_screen_slot_!=draw_screen_slot;
     message_plane_=std::move(plane);
     message_backdrop_=std::move(backdrop);
+    backdrop_ops_=std::move(backdrop_ops);
     message_draw_screen_slot_=draw_screen_slot;
     if (!message_plane_active_) {
         message_plane_active_=true;
@@ -717,10 +741,11 @@ void Layers::clear_message_plane() noexcept {
         dirty_=true;
         gpu_scene_unbuilt_=false;
     }
-    gpu_ops_.clear();
-    gpu_pending_slots_={};
+    gpu_wipe_ops_.clear();
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     message_plane_.reset();
     message_backdrop_={};
+    backdrop_ops_.clear();
     message_plane_active_=false;
     message_draw_screen_slot_=true;
     story_dirty_=false;
@@ -794,7 +819,13 @@ bool gpu_blur_safe(const Rect& dst,const Rect& content,int canvas_w,int canvas_h
     return true;
 }
 }
-void Layers::rebuild_story_base(const std::array<Layer,32>& slots,std::uint32_t hidden,bool apply_backdrop) {
+void Layers::rebuild_story_base(const GpuScene* snapshot) {
+    if (!snapshot) gpu_pending_scene_.reset();
+    const auto& slots=snapshot?snapshot->slots:slots_;
+    const auto hidden=snapshot?snapshot->hidden:hidden_;
+    const bool animation_off=snapshot?snapshot->animation_off:animation_off_;
+    const bool speaking=snapshot?snapshot->speaking:speaking_;
+    auto* cache=(!snapshot || snapshot->captures)?&saved_texture_:nullptr;
     const auto last=screen_slot_;
     const auto& layer=slots[last];
     const bool draw_last=story_draws_last(slots,hidden,last);
@@ -802,23 +833,23 @@ void Layers::rebuild_story_base(const std::array<Layer,32>& slots,std::uint32_t 
     else if (!keeps_once_pixels(slots,hidden,last)) std::fill(output_.rgb.begin(),output_.rgb.end(),0);
     for (unsigned i=0;i<last;++i)
         if (!(hidden&(std::uint32_t{1}<<i)))
-            draw(output_,slots,i,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+            draw(output_,slots,i,last,saved_,cache,animation_textures_,animation_off,speaking);
     screen_layer_.reset();
     slot_last_once_before_=layer.effect_state && layer.effect_state->once_drawn;
     if (draw_last) {
         scene_base_=output_;
         if (layer.effect==73) draw_capture_picture(output_,layer);
-        else draw(output_,slots,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        else draw(output_,slots,last,last,saved_,cache,animation_textures_,animation_off,speaking);
         if (layer.effect_state) layer.effect_state->once_drawn=slot_last_once_before_;
     } else scene_base_.rgb.clear();
     // Without a final screen effect the plain scene already holds the UI base.
     story_output_=scene_base_.rgb.empty()?output_:scene_base_;
-    if (apply_backdrop && message_backdrop_)
+    if (!snapshot && message_backdrop_)
         message_backdrop_(story_output_,!message_plane_ || message_plane_->show_backdrop);
 }
 void Layers::prepare_story_base(bool rebuild_scene) {
     if (rebuild_scene) {
-        rebuild_story_base(slots_,hidden_,true);
+        rebuild_story_base();
         return;
     }
     // Without a final screen effect the plain scene already holds the UI base.
@@ -839,7 +870,7 @@ void Layers::compose_story(bool rebuild_scene) {
     }
     if (draw_last && message_draw_screen_slot_) {
         if (layer.effect_state) layer.effect_state->once_drawn=slot_last_once_before_;
-        draw(story_output_,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        draw(story_output_,slots_,last,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
     }
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
@@ -864,7 +895,69 @@ std::uint64_t Layers::gpu_texture_token(const std::shared_ptr<const Texture>& te
     gpu_texture_tokens_[pointer]={texture,token};
     return token;
 }
-bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
+namespace {
+std::shared_ptr<const Texture> frame_texture(const Surface& frame) {
+    if (!frame.width || !frame.height ||
+        frame.rgb.size()!=std::size_t{frame.width}*frame.height*3) return {};
+    auto image=std::make_shared<Texture>();
+    image->canvas_width=static_cast<int>(frame.width);
+    image->canvas_height=static_cast<int>(frame.height);
+    image->content={0,0,image->canvas_width,image->canvas_height};
+    image->has_mask=false;
+    image->pixels.width=frame.width;
+    image->pixels.height=frame.height;
+    image->pixels.rgba.resize(std::size_t{frame.width}*frame.height*4);
+    auto* dest=image->pixels.rgba.data();
+    for (std::size_t i=0;i<frame.rgb.size();i+=3,dest+=4) {
+        std::copy_n(frame.rgb.data()+i,3,dest);
+        dest[3]=255;
+    }
+    return image;
+}
+GpuLayerOp opaque_screen(const std::shared_ptr<const Texture>& texture) {
+    GpuLayerOp op{};
+    op.kind=GpuLayerOp::Picture;
+    op.texture=texture;
+    op.source=op.destination=op.content=texture->content;
+    op.use_alpha=false;
+    return op;
+}
+}
+bool Layers::bind_gpu_textures(std::vector<GpuLayerOp>& ops) {
+    auto bind=[this](const auto& texture,std::uint64_t& token) {
+        if (!texture) return true;
+        const auto& pixels=texture->pixels;
+        if (!pixels.width || !pixels.height || pixels.width>max_dimension || pixels.height>max_dimension ||
+            texture->content.width!=static_cast<int>(pixels.width) ||
+            texture->content.height!=static_cast<int>(pixels.height) ||
+            pixels.rgba.size()!=std::size_t{pixels.width}*pixels.height*4) return false;
+        token=gpu_texture_token(texture);
+        return token!=0;
+    };
+    for (auto& op:ops) {
+        if (!bind(op.texture,op.texture_token) || !bind(op.detail_texture,op.detail_token)) return false;
+        if (op.kind==GpuLayerOp::Picture && (!op.texture ||
+            !gpu_rect_safe(op.source,op.destination,op.content,static_cast<int>(width()),static_cast<int>(height()))))
+            return false;
+    }
+    return true;
+}
+bool Layers::emit_gpu_wipe(std::vector<GpuLayerOp>& ops) {
+    const auto& target=has_overlap_decoration()?overlap_display_:target_;
+    if (!wipe_before_) wipe_before_=frame_texture(previous_);
+    if (!wipe_after_) wipe_after_=frame_texture(target);
+    if (!wipe_before_ || !wipe_after_) return false;
+    ops.push_back(opaque_screen(wipe_before_));
+    if (overlap_count_==0) return true;
+    GpuLayerOp op=opaque_screen(wipe_after_);
+    op.kind=GpuLayerOp::Wipe;
+    if (!prepare_wipe_data(op.wipe_data,width(),height(),overlap_type_,overlap_count_,overlap_time_)) return false;
+    op.color={overlap_type_,static_cast<int>(overlap_count_),static_cast<int>(overlap_time_)};
+    ops.push_back(std::move(op));
+    return true;
+}
+bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops,bool& captures) {
+    captures=false;
     const auto last=screen_slot_;
     const int canvas_w=static_cast<int>(width()), canvas_h=static_cast<int>(height());
     const auto emit_tint=[&](Color value,int alpha) {
@@ -878,31 +971,17 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
         ops.push_back(std::move(op));
     };
     const auto emit_picture=[&](const Layer& l,Rect dst,Rect src,int percent,Color add,bool use_alpha) {
-        // picture() early return: nothing to draw for this op.
         if (percent<=0 || src.width<=0 || src.height<=0 || dst.width<=0 || dst.height<=0) return true;
         if (!l.texture) return false;
-        const auto& tex=*l.texture;
-        if (tex.pixels.width==0 || tex.pixels.height==0 ||
-            tex.pixels.width>max_dimension || tex.pixels.height>max_dimension ||
-            tex.content.width!=static_cast<int>(tex.pixels.width) ||
-            tex.content.height!=static_cast<int>(tex.pixels.height) ||
-            tex.pixels.rgba.size()!=std::size_t{tex.pixels.width}*tex.pixels.height*4U)
-            return false;
-        if (!gpu_rect_safe(src,dst,tex.content,canvas_w,canvas_h)) return false;
-        const auto token=gpu_texture_token(l.texture);
-        if (!token) return false;
         GpuLayerOp op{};
         op.kind=GpuLayerOp::Picture;
         op.texture=l.texture;
-        op.texture_token=token;
-        op.content=tex.content;
+        op.content=l.texture->content;
         op.source=src;
         op.destination=dst;
         op.opacity=std::min(100,percent);
         for (std::size_t c=0;c<3;++c) op.add[c]=std::clamp(add[c],-255,255);
         op.use_alpha=use_alpha;
-        op.color_key=false;
-        op.additive=false;
         ops.push_back(std::move(op));
         return true;
     };
@@ -1008,7 +1087,27 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
             return BlurOutcome::Fallback;
         return BlurOutcome::Emit;
     };
-    for (unsigned i=0;i<last;++i) {
+    if (saved_background_ && !saved_.rgb.empty()) {
+        if (!saved_texture_) saved_texture_=frame_texture(saved_);
+        if (!saved_texture_) return false;
+        ops.push_back(opaque_screen(saved_texture_));
+    } else if (keeps_once_pixels(slots_,hidden_,last)) {
+        auto retained=frame_texture(output_);
+        if (!retained) return false;
+        ops.push_back(opaque_screen(retained));
+    }
+    for (unsigned i=0;i<=last;++i) {
+        if (i==last) {
+            if (message_plane_active_) {
+                ops.insert(ops.end(),backdrop_ops_.begin(),backdrop_ops_.end());
+                if (!message_draw_screen_slot_ || !story_draws_last(slots_,hidden_,last)) break;
+                if (message_plane_ && !message_plane_->rgba.empty()) {
+                    GpuLayerOp plane{};
+                    plane.kind=GpuLayerOp::Message;
+                    ops.push_back(std::move(plane));
+                }
+            }
+        }
         if (hidden_&(std::uint32_t{1}<<i)) continue;
         const auto& l=slots_[i];
         if (!l.enabled || l.effect==66) continue;
@@ -1019,299 +1118,213 @@ bool Layers::emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops) {
             if (outcome==BlurOutcome::Fallback) return false;
             continue;
         }
-        // effects.cpp families (and MAE/saved screen dependencies) stay on the
-        // software path until they are migrated.
-        if (effects::known(l.effect)) return false;
-        switch (l.effect) {
-        case 54:
+        // An op referencing GET later in this same pass requires the exact
+        // intermediate buffer. Never bind a previous frame in its place.
+        if (reads_capture(l)) {
+            if (captures) return false;
+            if (!saved_.rgb.empty() && !saved_texture_) {
+                saved_texture_=frame_texture(saved_);
+                if (!saved_texture_) return false;
+            }
+        }
+        if (effects::known(l.effect)) {
+            if (!effects::emit_gpu(ops,slots_,i,canvas_w,canvas_h,background,animation_textures_,
+                                   animation_off_,speaking_,saved_texture_)) return false;
+            continue;
+        }
+        if (l.effect==73) {
+            captures=true;
+            if (l.texture) {
+                Rect dst=effects::destination(l),src=l.source;
+                dst.width=src.width=std::min(src.width,dst.width);
+                dst.height=src.height=std::min(src.height,dst.height);
+                if (!emit_picture(l,dst,src,100,{},!l.opaque)) return false;
+            }
+            continue;
+        }
+        if (l.effect==54 || (l.effect==2 && !l.texture && !(reads_capture(l) && saved_texture_))) {
             emit_tint(color(l,1),255);
-            break;
-        case 0:
-        case 8:
-        case 10:
-        case 11:
-        case 17:
-        case 52: {
-            if (l.effect==10 || l.effect==11 || l.effect==17) {
-                if (l.texture) {
-                    Rect src=l.source;
-                    auto dst=effects::destination(l);
-                    src.width=std::min(src.width,dst.width);
-                    src.height=std::min(src.height,dst.height);
-                    if (!emit_picture(l,{dst.x,dst.y,src.width,src.height},src,100,Color{},
-                                      !background && !l.opaque))
-                        return false;
-                }
-                if (l.effect==10 || l.effect==11) {
-                    const int duration=duration_of(l);
-                    const double f=curve(l.count,duration,arg(l,4),arg(l,5));
-                    emit_tint(color(l,1),extent(255*(l.effect==10 ? 1-f : f)));
-                } else {
-                    const int duration=duration_of(l);
-                    const auto on=std::max(0,arg(l,1,1)), off=std::max(0,arg(l,2,on));
-                    const auto period=std::max<std::int64_t>(1,std::int64_t{on}+off);
-                    if (l.count>=static_cast<unsigned>(duration) ||
-                        static_cast<std::int64_t>(l.count)%period<on)
-                        emit_tint(color(l,3,255),255);
-                }
-                break;
-            }
-            if (!l.texture) break;
-            Rect dst=effects::destination(l);
-            Rect src=l.source;
-            src.width=std::min(src.width,dst.width);
-            src.height=std::min(src.height,dst.height);
-            dst.width=src.width; dst.height=src.height;
-            int opacity=100;
-            bool use_alpha=l.effect!=0 || !background;
-            if (l.effect==8) opacity=arg(l,1,50);
-            if (!emit_picture(l,dst,src,opacity,Color{},use_alpha && !l.opaque)) return false;
-            break;
+            continue;
         }
-        case 9:
-        case 61:
-        case 65: {
-            // Mirror draw()'s basic picture prelude before the per-effect
-            // transforms so the GPU path matches the CPU picture() call.
-            if (!l.texture) break;
-            const auto& tex=*l.texture;
+        if (l.effect==2 && reads_capture(l) && saved_texture_) {
+            ops.push_back(opaque_screen(saved_texture_));
+            continue;
+        }
+        if (l.effect==10 || l.effect==11 || l.effect==17) {
+            if (l.texture) {
+                auto src=l.source;
+                const auto dst=effects::destination(l);
+                src.width=std::min(src.width,dst.width);
+                src.height=std::min(src.height,dst.height);
+                if (!emit_picture(l,{dst.x,dst.y,src.width,src.height},src,100,Color{},!background&&!l.opaque))
+                    return false;
+            }
             const int duration=duration_of(l);
-            Rect dst=effects::destination(l);
-            Rect src=l.source;
-            src.width=std::min(src.width,dst.width);
-            src.height=std::min(src.height,dst.height);
-            dst.width=src.width; dst.height=src.height;
-            int opacity=100;
-            bool use_alpha=l.effect!=0 || !background;
-            Color add{};
-            if (l.effect==9) {
-                const double f=curve(l.count,duration,arg(l,3),arg(l,4));
-                opacity=mix(arg(l,2,100),arg(l,1,50),f);
-                if (arg(l,5)) {
-                    const int x=mix(arg(l,10,arg(l,6)),arg(l,6),f);
-                    const int y=mix(arg(l,11,arg(l,7)),arg(l,7),f);
-                    const int w=mix(arg(l,12,arg(l,8,canvas_w)),arg(l,8,canvas_w),f);
-                    const int h=mix(arg(l,13,arg(l,9,canvas_h)),arg(l,9,canvas_h),f);
-                    const int left=std::max(dst.x,x),top=std::max(dst.y,y);
-                    const int cropped_width=std::min(dst.x+dst.width,x+w)-left;
-                    const int cropped_height=std::min(dst.y+dst.height,y+h)-top;
-                    src.x+=left-dst.x; src.y+=top-dst.y;
-                    dst.x=left; dst.y=top;
-                    dst.width=src.width=cropped_width;
-                    dst.height=src.height=cropped_height;
-                }
-                if (arg(l,14)) {
-                    const double t=curve(l.count,duration,arg(l,21),arg(l,22));
-                    for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,18+j,arg(l,15+j)),arg(l,15+j),t);
-                }
-            } else if (l.effect==65) {
-                const double f=curve(l.count,duration,arg(l,7),arg(l,8));
-                const int ex=arg(l,3,100),ey=arg(l,4,ex);
-                const double sx=mix(arg(l,5,ex),ex,f)/100.0;
-                const double sy=mix(arg(l,6,ey),ey,f)/100.0;
-                if (arg(l,9))
-                    opacity=mix(arg(l,11,100),arg(l,10,100),curve(l.count,duration,arg(l,12),arg(l,13)));
-                src={0,0,tex.canvas_width,tex.canvas_height};
-                dst.width=src.width; dst.height=src.height;
-                scale_about(dst,sx,sy,src.width*0.5+arg(l,1),src.height*0.5+arg(l,2),
-                            dst.x+0.5*canvas_w,dst.y+0.5*canvas_h);
-                if (arg(l,14)) {
-                    const double t=curve(l.count,duration,arg(l,21),arg(l,22));
-                    for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,18+j,arg(l,15+j)),arg(l,15+j),t);
-                }
+            if (l.effect==17) {
+                const auto on=std::max(0,arg(l,1,1)), off=std::max(0,arg(l,2,on));
+                const auto period=std::max<std::int64_t>(1,std::int64_t{on}+off);
+                if (l.count>=static_cast<unsigned>(duration) || l.count%period<on)
+                    emit_tint(color(l,3,255),255);
             } else {
-                const int progress=extent(1000*phase(l,arg(l,3,1),arg(l,4,duration),arg(l,5),arg(l,6)));
-                dst.x+=movement_offset(arg(l,7),arg(l,9),progress,arg(l,1));
-                dst.y+=movement_offset(arg(l,8),arg(l,10),progress,arg(l,1));
-                opacity=mix(arg(l,12,arg(l,11,100)),arg(l,11,100),
-                    phase(l,arg(l,13,arg(l,3,1)),arg(l,14,arg(l,4,duration)),arg(l,15,arg(l,5)),arg(l,16,arg(l,6))));
-                const double z=phase(l,arg(l,19,arg(l,3,1)),arg(l,20,arg(l,4,duration)),arg(l,21,arg(l,5)),arg(l,22,arg(l,6)));
-                const int ex=arg(l,23,100),ey=arg(l,24,100);
-                const double sx=mix(arg(l,25,ex),ex,z)/100.0;
-                const double sy=mix(arg(l,26,ey),ey,z)/100.0;
-                src={0,0,tex.canvas_width,tex.canvas_height};
-                dst.width=src.width; dst.height=src.height;
-                scale_about(dst,sx,sy,src.width*0.5,src.height*0.5,
-                            dst.x+src.width*0.5,dst.y+src.height*0.5);
-                use_alpha=arg(l,2,1)!=0;
-                const double c=phase(l,arg(l,27,arg(l,3,1)),arg(l,28,arg(l,4,duration)),arg(l,29,arg(l,5)),arg(l,30,arg(l,6)));
-                for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,34+j,arg(l,31+j)),arg(l,31+j),c);
+                const double f=curve(l.count,duration,arg(l,4),arg(l,5));
+                emit_tint(color(l,1),extent(255*(l.effect==10 ? 1-f : f)));
             }
-            if (!emit_picture(l,dst,src,opacity,add,use_alpha&&!l.opaque)) return false;
-            break;
+            continue;
         }
-        case 99: {
-            if (!l.texture) break;
-            const int duration=duration_of(l);
-            const auto target=color(l,1);
-            const double t=curve(l.count,duration,arg(l,8),arg(l,9));
-            Color add{};
-            for (unsigned j=0;j<3;++j) add[j]=mix(arg(l,4+j,target[j]),target[j],t);
-            const bool use_alpha=arg(l,7,1)!=0;
-            Rect dst=effects::destination(l);
-            Rect src=l.source;
-            src.width=std::min(src.width,dst.width);
-            src.height=std::min(src.height,dst.height);
-            dst.width=src.width; dst.height=src.height;
-            if (!emit_picture(l,dst,src,100,add,use_alpha && !l.opaque)) return false;
-            break;
-        }
-        case 100: {
-            // shift_screen() reads the current canvas and is not a layer op.
-            if (arg(l,5)==1) return false;
-            const int duration=duration_of(l);
-            const double strength=arg(l,11) ? curve(l.count,duration,arg(l,12),arg(l,13)) : 1.0;
-            const auto wave=[&](int amplitude,int speed) {
-                double p=std::fmod(1.0*arg(l,6)+std::fmod(static_cast<double>(l.count)*speed,100.0)+50.0,100.0);
-                if (p<0) p+=100;
-                return extent(amplitude*strength*(1.0-std::abs(p-50.0)/25.0));
-            };
-            const int shake_x=wave(arg(l,1,20),arg(l,3,25));
-            const int shake_y=wave(arg(l,2),arg(l,4,25));
-            if (!l.texture) break;
-            Rect dst=effects::destination(l);
-            dst.x+=shake_x; dst.y+=shake_y;
-            Rect src=l.source;
-            src.width=std::min(src.width,dst.width);
-            src.height=std::min(src.height,dst.height);
-            dst.width=src.width; dst.height=src.height;
-            if (!emit_picture(l,dst,src,100,Color{},!l.opaque)) return false;
-            break;
-        }
-        default:
-            return false;
-        }
+        if (!known(l.effect) || !draw_basic(l,output_,background,
+            [&](Rect dst,Rect src,int opacity,Color add,bool alpha) {
+                return emit_picture(l,dst,src,opacity,add,alpha);
+            },
+            [&](int x,int y,Color fill,bool flag) {
+                GpuLayerOp op{};
+                op.kind=GpuLayerOp::Effect;
+                op.flags=100;
+                op.destination={x,y,0,0};
+                op.color=fill;
+                op.alpha=flag?1:0;
+                ops.push_back(std::move(op));
+                return true;
+            })) return false;
     }
     return true;
 }
-Layers::GpuStoryView Layers::prepare_gpu_story(bool allow_scene_gpu) {
+Layers::GpuStoryView Layers::prepare_gpu_story(bool allow_scene_gpu,bool allow_plain) {
     GpuStoryView view{};
-    if (!message_plane_active_ || overlapping() || has_overlap_decoration()) return view;
-    const auto last=screen_slot_;
-    const bool draw_last=story_draws_last(slots_,hidden_,last);
-    // The post-plane last-slot draw can only be reproduced by the software
-    // path until the screen-effect layers move to the GPU (Phase 4).
-    if (draw_last && message_draw_screen_slot_) return view;
+    gpu_staged_scene_.reset();
+    gpu_staged_wipe_=false;
+    if (!message_plane_active_ && !allow_plain) return view;
+    if (overlapping()) {
+        if (!allow_scene_gpu || message_plane_active_) return view;
+        gpu_wipe_ops_.clear();
+        if (!emit_gpu_wipe(gpu_wipe_ops_) || !bind_gpu_textures(gpu_wipe_ops_)) return view;
+        gpu_staged_wipe_=true;
+        view.scene=&output_;
+        view.scene_ops=gpu_wipe_ops_.data();
+        view.scene_op_count=static_cast<std::uint32_t>(gpu_wipe_ops_.size());
+        view.scene_gpu=view.eligible=true;
+        return view;
+    }
+    if (has_overlap_decoration() || (!message_plane_active_ && capture_screen_layer_)) return view;
     if (message_plane_) {
         const auto& plane=*message_plane_;
-        if (!plane.rgba.empty() &&
-            (plane.width!=width() || plane.height!=height() ||
-             plane.stride!=std::size_t{width()}*4 ||
-             plane.rgba.size()!=std::size_t{height()}*plane.stride))
+        if (!plane.rgba.empty() && (!valid_plane_dimensions(output_,plane) ||
+            plane.stride!=std::size_t{width()}*4 || plane.rgba.size()!=std::size_t{height()}*plane.stride))
             return view;
         if (!plane.floating_rgba.empty() &&
             plane.floating_rgba.size()!=std::size_t{width()}*height()*4)
             return view;
     }
-    // Phase 4 GPU scene: no last-slot draw, no saved screen/background read, no
-    // message backdrop (LPrintBG/long image) and every enabled scene layer
-    // expressible as supported GPU ops.
-    const bool scene_base_ok=allow_scene_gpu && !draw_last && !saved_background_ && saved_.rgb.empty() &&
-        !message_backdrop_;
-    // An unchanged frame (same scene base and same plane) can reuse the
-    // prepared base and pending clean frame without materializing the CPU copy.
-    if (presented_gpu_pending_ && gpu_story_base_ && !dirty_ && !story_dirty_ &&
-        !output_changed_ && !story_output_.rgb.empty()) {
-        view.scene=&story_output_;
-        view.plane=message_plane_.get();
-        view.plane_revision=message_revision_;
-        view.eligible=true;
-        return view;
-    }
-    if (presented_gpu_pending_ && gpu_scene_unbuilt_ && scene_base_ok && !dirty_ && !story_dirty_ &&
-        !output_changed_) {
-        view.scene=&output_;
-        view.plane=message_plane_.get();
-        view.plane_revision=message_revision_;
-        view.scene_ops=gpu_ops_.data();
-        view.scene_op_count=static_cast<std::uint32_t>(gpu_ops_.size());
-        view.scene_gpu=true;
-        view.eligible=true;
-        return view;
-    }
-    // Emit into a temporary vector first; an unsupported layer discards the
-    // whole GPU scene and keeps the Phase 3 CPU-scene path without side effects.
-    std::vector<GpuLayerOp> ops;
-    bool scene_gpu=false;
-    if (scene_base_ok) scene_gpu=emit_gpu_scene_ops(ops);
-    // Preserve the previously presented frame before overwriting the base.
-    if (presented_gpu_pending_) materialize_gpu_pending();
-    has_rendered_=true;
-    if (scene_gpu) {
-        gpu_ops_=std::move(ops);
-        gpu_pending_slots_=slots_;
-        // GPU-scene frames never use effect state during CPU rebuilds, except
-        // the migrated blur family whose kernel interpolation seed and 126
-        // background cache live in State. Keep an isolated copy for rebuilds.
-        for (auto& layer:gpu_pending_slots_) {
-            if ((layer.effect==77 || layer.effect==125 || layer.effect==126) && layer.effect_state)
-                layer.effect_state=std::make_shared<effects::State>(*layer.effect_state);
-            else
-                layer.effect_state.reset();
-        }
-        gpu_pending_hidden_=hidden_;
-        gpu_pending_plane_=message_plane_;
-        gpu_scene_unbuilt_=true;
-        gpu_story_base_=false;
-        screen_layer_.reset();
-        dirty_=false;
-        story_dirty_=false;
-        output_changed_=false;
-        // `output_` only carries the canvas dimensions here; its pixels are
-        // stale on this path.
-        view.scene=&output_;
-        view.plane=message_plane_.get();
-        view.plane_revision=message_revision_;
-        view.scene_ops=gpu_ops_.data();
-        view.scene_op_count=static_cast<std::uint32_t>(gpu_ops_.size());
-        view.scene_gpu=true;
-        view.eligible=true;
-        return view;
-    }
-    prepare_story_base(dirty_ || story_output_.rgb.empty());
-    gpu_pending_plane_=message_plane_;
-    gpu_story_base_=true;
-    dirty_=false;
-    story_dirty_=false;
-    output_changed_=false;
-    view.scene=&story_output_;
+    const bool scene_ok=allow_scene_gpu && (!message_backdrop_ || !backdrop_ops_.empty());
+    const bool draw_last=story_draws_last(slots_,hidden_,screen_slot_) && message_draw_screen_slot_;
     view.plane=message_plane_.get();
     view.plane_revision=message_revision_;
+    // For progressive text only the plane changes. Never rebuild the previous
+    // scene on the CPU just to replace it with another successful GPU frame.
+    const bool has_text=message_plane_ && !message_plane_->rgba.empty();
+    const bool reusable=scene_ok && !dirty_ && !output_changed_ && gpu_pending_scene_ &&
+        !message_backdrop_ && !gpu_pending_scene_->backdrop &&
+        gpu_pending_scene_->draw_last==draw_last &&
+        (!draw_last || has_text==gpu_pending_scene_->has_text);
+    // Changing the UI must not re-run a one-shot draw or feed a new GET
+    // buffer into older layers. If the pass layout changed, use the already
+    // composed lower plane (including a restored snapshot) for this update.
+    const bool retain_base=!dirty_ && (presented_gpu_pending_ || !story_output_.rgb.empty()) &&
+        (saved_background_ || std::any_of(slots_.begin(),slots_.begin()+layer_count(),
+            [](const Layer& l) {return l.enabled && (l.effect==75 || reads_capture(l));}));
+    if (reusable) {
+        gpu_staged_scene_=gpu_pending_scene_;
+    } else if (scene_ok && !retain_base) {
+        if (presented_gpu_pending_ && ((gpu_pending_scene_ && gpu_pending_scene_->captures) ||
+            (!saved_background_ && keeps_once_pixels(slots_,hidden_,screen_slot_))))
+            materialize_gpu_pending();
+        std::vector<GpuLayerOp> ops;
+        bool captures=false;
+        if (emit_gpu_scene_ops(ops,captures) && bind_gpu_textures(ops)) {
+            auto snapshot=std::make_shared<GpuScene>();
+            snapshot->captures=captures;
+            snapshot->slots=slots_;
+            for (auto& layer:snapshot->slots) {
+                if (layer.effect_state)
+                    layer.effect_state=std::make_shared<effects::State>(*layer.effect_state);
+            }
+            snapshot->hidden=hidden_;
+            snapshot->animation_off=animation_off_;
+            snapshot->speaking=speaking_;
+            snapshot->draw_last=draw_last;
+            snapshot->backdrop=message_backdrop_;
+            snapshot->has_text=has_text;
+            snapshot->ops=std::move(ops);
+            gpu_staged_scene_=std::move(snapshot);
+        }
+    }
+    if (gpu_staged_scene_) {
+        view.scene=&output_; // dimensions only, no pixel read on this path
+        view.scene_ops=gpu_staged_scene_->ops.data();
+        view.scene_op_count=static_cast<std::uint32_t>(gpu_staged_scene_->ops.size());
+        view.scene_gpu=view.eligible=true;
+        return view;
+    }
+    // Unsupported operations keep the CPU reference path. A screen slot
+    // following the message cannot be baked into a pre-message base.
+    if (!message_plane_active_ || draw_last) return view;
+    if (!presented_gpu_pending_ || !gpu_story_base_ || dirty_ || story_dirty_ ||
+        output_changed_ || story_output_.rgb.empty()) {
+        if (presented_gpu_pending_) materialize_gpu_pending();
+        prepare_story_base(dirty_ || story_output_.rgb.empty());
+        gpu_pending_plane_=message_plane_;
+        gpu_story_base_=true;
+        dirty_=story_dirty_=output_changed_=false;
+    }
+    has_rendered_=true;
+    view.scene=&story_output_;
     view.eligible=true;
     return view;
 }
+
+void Layers::draw_gpu_snapshot(GpuScene& scene,const MessagePlane* plane) {
+    const auto last=screen_slot_;
+    if (scene.base_ready) {
+        story_output_=scene_base_.rgb.empty()?output_:scene_base_;
+        const auto& state=scene.slots[last].effect_state;
+        if (state) state->once_drawn=slot_last_once_before_;
+    } else {
+        rebuild_story_base(&scene);
+        scene.base_ready=true;
+    }
+    if (scene.backdrop) scene.backdrop(story_output_,!plane || plane->show_backdrop);
+    if (plane && !plane->rgba.empty())
+        blend_message_plane(story_output_,plane->rgba.data(),plane->stride);
+    if (scene.draw_last)
+        draw(story_output_,scene.slots,last,last,saved_,scene.captures?&saved_texture_:nullptr,
+             animation_textures_,scene.animation_off,scene.speaking);
+}
+
 void Layers::materialize_gpu_pending() noexcept {
     if (!presented_gpu_pending_) return;
     presented_gpu_pending_=false;
-    const auto plane=std::move(gpu_pending_plane_);
-    gpu_pending_plane_.reset();
-    if (gpu_scene_unbuilt_) {
-        gpu_scene_unbuilt_=false;
-        try {
-            // Rebuild exactly the frame that was presented. The live slots may
-            // already have advanced since prepare_gpu_story(), so use the slot
-            // snapshot captured at prepare time and skip the (empty) backdrop.
-            rebuild_story_base(gpu_pending_slots_,gpu_pending_hidden_,false);
-            if (plane && !plane->rgba.empty()) {
-                // Dimensions were validated when the GPU frame was prepared.
-                if (valid_plane_dimensions(output_,*plane))
-                    blend_message_plane(story_output_,plane->rgba.data(),plane->stride);
-            }
-            presented_=story_output_;
-        } catch (...) {
-            presented_.rgb.clear();
-        }
-        gpu_pending_slots_={};
-        gpu_story_base_=false;
-        return;
-    }
-    if (plane && !plane->rgba.empty()) {
-        // Dimensions were validated when the GPU frame was prepared.
-        if (valid_plane_dimensions(output_,*plane))
-            blend_message_plane(story_output_,plane->rgba.data(),plane->stride);
-    }
-    presented_=story_output_;
+    const auto& scene=gpu_pending_scene_;
+    auto plane=std::move(gpu_pending_plane_);
+    gpu_scene_unbuilt_=false;
     gpu_story_base_=false;
+    try {
+        if (gpu_wipe_pending_) {
+            gpu_wipe_pending_=false;
+            draw_wipe(output_,previous_,has_overlap_decoration()?overlap_display_:target_,
+                      overlap_type_,gpu_wipe_count_,overlap_time_);
+            presented_=output_;
+            return;
+        }
+        if (scene) draw_gpu_snapshot(*scene,plane.get());
+        else if (plane && !plane->rgba.empty() && valid_plane_dimensions(output_,*plane))
+            blend_message_plane(story_output_,plane->rgba.data(),plane->stride);
+        if (keep_presented_scene_) presented_scene_=output_;
+        presented_=story_output_;
+    } catch (...) {
+        gpu_pending_scene_.reset();
+        presented_scene_.rgb.clear();
+        presented_.rgb.clear();
+        dirty_=true;
+    }
 }
 void Layers::finalize_gpu_story_base() {
     if (message_plane_ && !message_plane_->rgba.empty()) {
@@ -1324,7 +1337,29 @@ void Layers::finalize_gpu_story_base() {
     story_dirty_=false;
     gpu_story_base_=false;
 }
-void Layers::after_present_gpu() {
+void Layers::after_present_gpu(bool keep_scene) {
+    keep_presented_scene_=keep_scene;
+    presented_scene_.rgb.clear();
+    has_rendered_=true;
+    gpu_pending_scene_=std::move(gpu_staged_scene_);
+    if (gpu_pending_scene_) {
+        // Effect 75 consumes its first draw only once the swap succeeded.
+        // Keep the pre-commit state in the immutable scene used for readback.
+        const auto end=screen_slot_+static_cast<unsigned>(gpu_pending_scene_->draw_last);
+        for (unsigned i=0;i<end;++i) {
+            const auto& slot=slots_[i];
+            if (slot.enabled && slot.effect==75 && slot.effect_state && !(hidden_&(std::uint32_t{1}<<i)))
+                slot.effect_state->once_drawn=true;
+        }
+    }
+    gpu_wipe_pending_=gpu_staged_wipe_;
+    gpu_staged_wipe_=false;
+    gpu_wipe_count_=overlap_count_;
+    gpu_scene_unbuilt_=static_cast<bool>(gpu_pending_scene_);
+    gpu_story_base_=!gpu_scene_unbuilt_ && !gpu_wipe_pending_;
+    gpu_pending_plane_=message_plane_;
+    screen_layer_.reset();
+    dirty_=story_dirty_=output_changed_=false;
     presented_.width=width();
     presented_.height=height();
     presented_.rgb.clear();
@@ -1342,8 +1377,9 @@ void Layers::compose(Surface& out,const OverlapDecoration& decorate) {
         out={output_.width,output_.height,std::vector<Byte>(output_.rgb.size())};
     else std::fill(out.rgb.begin(),out.rgb.end(),0);
     for (unsigned i=0;i<last;++i)
-        if (!(hidden_&(std::uint32_t{1}<<i))) draw(out,slots_,i,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        if (!(hidden_&(std::uint32_t{1}<<i))) draw(out,slots_,i,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
     if (&out==&output_) {
+        gpu_pending_scene_.reset();
         screen_layer_.reset();
         scene_base_.rgb.clear();
         story_output_.rgb.clear();
@@ -1359,14 +1395,14 @@ void Layers::compose(Surface& out,const OverlapDecoration& decorate) {
         const auto& layer=slots_[last];
         auto* once=layer.effect==75 ? layer.effect_state.get() : nullptr;
         const bool was_drawn=once && once->once_drawn;
-        if (layer.effect!=73) draw(out,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        if (layer.effect!=73) draw(out,slots_,last,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
         if (once) once->once_drawn=was_drawn;
-        draw(overlap_display_,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        draw(overlap_display_,slots_,last,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
         return;
     }
     const bool draw_last=!(hidden_&(std::uint32_t{1}<<last));
     if (!capture_screen_layer_ || &out!=&output_ || !screen_layer_active()) {
-        if (draw_last) draw(out,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        if (draw_last) draw(out,slots_,last,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
         return;
     }
 
@@ -1397,13 +1433,13 @@ void Layers::compose(Surface& out,const OverlapDecoration& decorate) {
             return texture;
         };
     } catch (const std::bad_alloc&) {
-        if (draw_last) draw(out,slots_,last,last,saved_,saved_,animation_textures_,animation_off_,speaking_);
+        if (draw_last) draw(out,slots_,last,last,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_);
         return;
     }
     // GET uses the actual host message plane. Do not replace the buffer that
     // the earlier script layers just consumed with this provisional scene.
     if (frame->captures_screen()) draw_capture_picture(out,slots_[last]);
-    else if (draw_last) draw(out,slots_,last,last,saved_,saved_,animation,animation_off_,speaking_);
+    else if (draw_last) draw(out,slots_,last,last,saved_,&saved_texture_,animation,animation_off_,speaking_);
     screen_layer_=std::move(frame);
 }
 unsigned Layers::chart_layer_mask(unsigned center) const noexcept {
@@ -1428,6 +1464,7 @@ unsigned Layers::draw_chart_layers(unsigned center,const std::array<ChartLayerTa
                                    unsigned raster_width,unsigned raster_height) {
     const auto mask=chart_layer_mask(center);
     if (!mask) return 0;
+    if (presented_gpu_pending_) materialize_gpu_pending();
     if (chart_needs_composite(center)) throw std::logic_error("Chart effects require the composed backdrop");
     const auto w=raster_width ? raster_width : width(),h=raster_height ? raster_height : height();
     if (w>width() || h>height()) throw std::invalid_argument("Invalid chart raster size");
@@ -1458,7 +1495,7 @@ unsigned Layers::draw_chart_layers(unsigned center,const std::array<ChartLayerTa
                     if (white) once->once_drawn=once_drawn[slot];
                     else once_drawn[slot]=once->once_drawn;
                 }
-                draw(matte,slots_,slot,screen_slot_,saved_,saved_,animation_textures_,animation_off_,speaking_,true);
+                draw(matte,slots_,slot,screen_slot_,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_,true);
                 once_changed|=white && once && once->once_drawn!=once_drawn[slot];
             }
             for (unsigned y=0;y<h;++y) {
@@ -1483,6 +1520,7 @@ bool Layers::draw_chart_composite(unsigned center,ChartLayerSource base,ChartLay
                                   ChartLayerSource content,ChartLayerTarget target,ChartLayerScratch& scratch,
                                   unsigned raster_width,unsigned raster_height) {
     if (!chart_needs_composite(center)) return false;
+    if (presented_gpu_pending_) materialize_gpu_pending();
     const auto w=raster_width ? raster_width : width(),h=raster_height ? raster_height : height();
     if (w>width() || h>height()) throw std::invalid_argument("Invalid chart raster size");
     const auto row_bytes=std::size_t{w}*4;
@@ -1506,7 +1544,7 @@ bool Layers::draw_chart_composite(unsigned center,ChartLayerSource base,ChartLay
             auto* once=layer.effect==75 ? layer.effect_state.get() : nullptr;
             const bool was_drawn=once && once->once_drawn;
             state_changed|=layer.effect==73 && saved_.rgb!=out.rgb;
-            draw(out,slots_,slot,screen_slot_,saved_,saved_,animation_textures_,animation_off_,speaking_,true);
+            draw(out,slots_,slot,screen_slot_,saved_,&saved_texture_,animation_textures_,animation_off_,speaking_,true);
             state_changed|=once && once->once_drawn!=was_drawn;
         }
         if (group==0) chart_over(out,center_plane,input_columns,h);
@@ -1533,13 +1571,15 @@ void Layers::saved_screen(Surface frame,bool background) {
     story_output_={};
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
-    gpu_ops_.clear();
-    gpu_pending_slots_={};
+    gpu_wipe_ops_.clear();
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     invalidate();
 }
 void Layers::commit_screen_capture(Surface frame) {
     if (frame.width!=output_.width || frame.height!=output_.height || frame.rgb.size()!=output_.rgb.size())
         throw std::invalid_argument("Saved screen dimensions differ from the game canvas");
+    if (presented_gpu_pending_) materialize_gpu_pending();
+    saved_texture_.reset();
     bool used=saved_background_;
     for (unsigned i=0;!used && i<layer_count();++i)
         used=slots_[i].enabled && !(hidden_&(std::uint32_t{1}<<i)) && reads_capture(slots_[i]);
@@ -1588,6 +1628,7 @@ void Layers::advance(std::uint32_t frames,Point cursor) {
 }
 void Layers::prepare_overlap(const OverlapCapture& capture) {
     if (presented_gpu_pending_) materialize_gpu_pending();
+    wipe_before_.reset();
     // PREPAREOVERRAP captures the outgoing frame before pending layer changes
     // are drawn. When explicit present tracking is active, previous_ comes
     // strictly from the last actually presented frame (S_clean).
@@ -1611,7 +1652,9 @@ void Layers::prepare_overlap(const OverlapCapture& capture) {
 }
 bool Layers::start_overlap(std::uint32_t frames,int type,const OverlapDecoration& decorate,
                            const OverlapCapture& capture) {
+    if (presented_gpu_pending_) materialize_gpu_pending();
     if (frames && previous_.rgb.empty()) prepare_overlap(capture);
+    wipe_before_.reset(); wipe_after_.reset();
     last_decorated_endpoint_={};
     overlap_display_={};
     compose(target_,decorate); overlap_time_=frames; overlap_count_=0; invalidate();
@@ -1624,7 +1667,8 @@ void Layers::finish_overlap() {
     if (presented_gpu_pending_) materialize_gpu_pending();
     if (!target_.rgb.empty()) { output_=std::move(target_); output_changed_=true; }
     scene_base_={}; story_output_={}; gpu_story_base_=false; gpu_scene_unbuilt_=false;
-    gpu_ops_.clear(); gpu_pending_slots_={};
+    gpu_wipe_ops_.clear(); gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
+    wipe_before_.reset(); wipe_after_.reset();
     previous_={}; target_={}; overlap_time_=overlap_count_=0; overlap_type_=0; dirty_=false; ++revision_;
 }
 void Layers::resume_overlap_scene() {
@@ -1683,6 +1727,11 @@ void Layers::load_snapshot(nnn::snapshot::Reader& in,const std::function<std::sh
     using nnn::snapshot::invalid;
     const bool inspect=!texture;
     if (!inspect && presented_gpu_pending_) materialize_gpu_pending();
+    if (!inspect) {
+        presented_scene_={}; keep_presented_scene_=false;
+        saved_texture_.reset(); wipe_before_.reset(); wipe_after_.reset();
+        gpu_wipe_pending_=gpu_staged_wipe_=false;
+    }
     auto width=output_.width,height=output_.height;
     auto bytes=output_.rgb.size();
     in(overlap_time_,overlap_count_,hidden_,dirty_,output_changed_,saved_background_);
@@ -1766,11 +1815,17 @@ void Layers::load_snapshot(nnn::snapshot::Reader& in,const std::function<std::sh
     gpu_pending_plane_.reset();
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
-    gpu_ops_.clear();
-    gpu_pending_slots_={};
+    gpu_wipe_ops_.clear();
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     has_rendered_=!rendered.rgb.empty();
     if (!has_rendered_) dirty_=true;
-    else output_=std::move(rendered);
+    else {
+        output_=std::move(rendered);
+        // A retained scene without a final screen effect already is the
+        // pre-message image. Do not execute its one-shot layers a second time.
+        if (!dirty_ && !overlapping() && !story_draws_last(slots_,hidden_,screen_slot_))
+            story_output_=output_;
+    }
     if (message_plane_active_) story_dirty_=true;
     output_changed_=true; ++revision_;
 }
@@ -1779,6 +1834,7 @@ const Surface& Layers::surface() {
     has_rendered_=true;
     if (!overlapping() && has_overlap_decoration()) return overlap_display_;
     if (overlapping()) {
+        if (gpu_wipe_pending_) materialize_gpu_pending();
         if (dirty_) {
             draw_wipe(output_,previous_,has_overlap_decoration()?overlap_display_:target_,overlap_type_,overlap_count_,overlap_time_);
             dirty_=false;
@@ -1794,17 +1850,14 @@ const Surface& Layers::surface() {
         }
         return output_;
     }
+    if (presented_gpu_pending_) materialize_gpu_pending();
     if (dirty_ || story_output_.rgb.empty() || gpu_scene_unbuilt_) {
-        if (presented_gpu_pending_) materialize_gpu_pending();
         compose_story(true);
         dirty_=false;
         story_dirty_=false;
     } else if (story_dirty_) {
-        if (presented_gpu_pending_) materialize_gpu_pending();
         compose_story(false);
         story_dirty_=false;
-    } else if (presented_gpu_pending_) {
-        materialize_gpu_pending();
     } else if (gpu_story_base_) {
         finalize_gpu_story_base();
     }
@@ -1812,6 +1865,7 @@ const Surface& Layers::surface() {
 }
 const Surface& Layers::scene_surface() {
     has_rendered_=true;
+    if (presented_gpu_pending_) materialize_gpu_pending();
     if (!overlapping() && has_overlap_decoration()) return overlap_display_;
     if (dirty_ || gpu_scene_unbuilt_) {
         if (overlapping()) {
@@ -1830,14 +1884,17 @@ const Surface& Layers::scene_surface() {
 }
 void Layers::after_present() {
     presented_=surface();
+    gpu_staged_wipe_=gpu_wipe_pending_=false;
     presented_gpu_pending_=false;
     gpu_pending_plane_.reset();
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
-    gpu_pending_slots_={};
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     last_decorated_endpoint_={};
 }
 void Layers::set_presented_solid(Byte r,Byte g,Byte b) {
+    if (presented_gpu_pending_) materialize_gpu_pending();
+    gpu_staged_wipe_=gpu_wipe_pending_=false;
     presented_.width=width();
     presented_.height=height();
     presented_.rgb.resize(output_.rgb.size());
@@ -1850,7 +1907,7 @@ void Layers::set_presented_solid(Byte r,Byte g,Byte b) {
     gpu_pending_plane_.reset();
     gpu_story_base_=false;
     gpu_scene_unbuilt_=false;
-    gpu_pending_slots_={};
+    gpu_pending_scene_.reset(); gpu_staged_scene_.reset();
     last_decorated_endpoint_={};
 }
 } // namespace emberfall::render

@@ -2909,7 +2909,62 @@ int main(){
             game.set_message_plane(hidden);
             require(game.surface().rgb==(hide_image?Bytes({100,100,100}):Bytes({255,0,0})),
                 "additional image did not honor addLPrintImageOffWithWindow independently of the backdrop");
+            const auto frame=game.prepare_gpu_story_frame();
+            require(frame.eligible && frame.scene_gpu,"hidden long window unexpectedly forced CPU rendering");
+            unsigned pictures=0;
+            for (unsigned i=0;i<frame.scene_op_count;++i) {
+                const auto& op=frame.scene_ops[i];
+                require(op.kind!=emberfall::render::GpuLayerOp::Backdrop,"hidden window retained a GPU filter");
+                if (op.kind==emberfall::render::GpuLayerOp::Picture) ++pictures;
+            }
+            require(pictures==(hide_image?0U:1U),"hidden window changed the independent long-image flag on GPU");
         }
+    });
+    suite.test("LPRINT uses the same ordered image and clipped filter program for GPU and deferred capture",[]{
+        using Op=emberfall::render::GpuLayerOp;
+        Model model;model.message=true;
+        model.code.number(effect,{0,54,0,100,120,140});
+        model.code.add({6,command,0x22220002U,0,1,0});
+        model.code.end();
+        TempGame temp(model);
+        temp.write("sys/insert.dwq",asset("tiny_red"));
+        temp.write("sys/window.dwq",asset("tiny_green"));
+        temp.text("init/printmessage.xtx","LPrintAddImageFlag 1\nFilenameLPrintImage insert\nLPrintBGMode 3\n"
+            "lprintBGClipX -1\nlprintBGClipSizeX 3\nlprintBGClipSizeY 1\n"
+            "lprintBGScreenEffectNega 1\nlprintBGScreenEffectGrey 1\nlprintBGGreyClipX 0\nlprintBGGreyClipSizeX 1\n"
+            "lprintBGMultiR 50\nlprintBGMultiG -1\nlprintBGMultiB 200\nlprintBGMultiClipX 0\nlprintBGMultiClipSizeY 2\n"
+            "lprintBGDeltaR 5\nlprintBGDeltaG -9999\nlprintBGDeltaB -500\n"
+            "lprintBGAddSubClipX 1\nlprintBGAddSubClipY 1\nlprintBGAddSubClipSizeX 2147483647\nlprintBGAddSubClipSizeY 2147483647\n"
+            "lprintBGFileName window\nlprintBGPrintX 2\nlprintBGPrintY 1\n");
+        auto options=test_options();options.width=3;options.height=2;options.cache_bytes=0;
+        scene::GameSession game(temp.root,options);
+        require(game.step_frame(0).wait==scene::Wait::Dialogue,"LPRINT fixture did not reach dialogue");
+        game.set_message_plane(nullptr);
+        const Bytes expected{89,89,178, 77,67,115, 50,60,140, 50,60,140, 55,65,0, 0,255,0};
+        require(game.surface().rgb==expected,"LPRINT CPU filter order, inheritance or clipping changed");
+        const auto decodes=game.stats().decodes;
+        game.set_message_plane(nullptr);
+        const auto frame=game.prepare_gpu_story_frame();
+        require(frame.eligible && frame.scene_gpu && frame.scene_op_count>=6,"LPRINT filters did not reach GPU scene");
+        const auto* ops=frame.scene_ops+frame.scene_op_count-6;
+        require(ops[0].kind==Op::Picture && ops[0].texture && ops[0].texture_token && ops[0].use_alpha &&
+                ops[0].source.width==1 && ops[0].destination.x==0 && ops[5].kind==Op::Picture &&
+                ops[5].texture && ops[5].texture_token && ops[5].destination.x==2 && ops[5].destination.y==1,
+                "LPRINT additional image and final window must bracket the filters");
+        const emberfall::render::Rect clips[]={{0,0,2,1},{0,0,1,1},{0,0,3,2},{1,1,3,2}};
+        for (int i=0;i<4;++i) {
+            const auto& op=ops[i+1];
+            const auto& clip=op.destination;
+            require(op.kind==Op::Backdrop && op.flags==i && clip.x==clips[i].x && clip.y==clips[i].y &&
+                    clip.width==clips[i].width && clip.height==clips[i].height,"wrong LPRINT GPU order or endpoints");
+        }
+        require(ops[3].color==std::array<int,3>{50,50,200} && ops[4].color==std::array<int,3>{5,5,-500},
+                "LPRINT GPU values must inherit channels before clamping");
+        require(game.stats().decodes==decodes,"repeated LPRINT upload decoded unchanged textures");
+        game.after_present_gpu();
+        auto hidden=std::make_shared<emberfall::render::MessagePlane>();hidden->show_backdrop=false;
+        game.set_message_plane(hidden);
+        require(game.presented_surface().rgb==expected,"LPRINT deferred capture used the next plane's visibility");
     });
     suite.test("PREPAREOVERRAP keeps the last DRAW if host capture fails",[]{
         Model model;
@@ -4911,6 +4966,8 @@ int main(){
             submitted.rgb==Bytes({0,180,0}) &&
             compositor->presented_plane_key()==key1,
             "matching UI plane did not wake up with 0 skips");
+        require(compositor->has_current_presented_plane(*game),
+            "the displayed dialogue should be eligible for clean readback");
 
         // Same-key update (typewriter / ui_state key[5]) skips 0 frames and updates presented_plane_key()[5].
         auto key1_substate=key1;
@@ -4918,11 +4975,25 @@ int main(){
         const std::array<Byte,4> teal_ui{0,220,40,255};
         ui_token->push(teal_ui.data(),4,1,1,key1_substate,true);
         require(!game->needs_redraw(),"static scene should not need C++ layer redraw");
+        require(!compositor->has_current_presented_plane(*game),
+            "a new typewriter revision reused the previous clean texture");
+        game->set_message_plane(ui_token->snapshot().plane);
+        require(game->surface().rgb==Bytes({0,220,40}) && !game->needs_redraw() &&
+            !compositor->has_current_presented_plane(*game),
+            "CPU capture of an unsubmitted plane authorized a stale GPU readback");
         require(compositor->present(*game,false,true,submit)==Outcome::Presented &&
             compositor->skipped_ticks()==0 && submit_count==2 &&
             submitted.rgb==Bytes({0,220,40}) &&
             compositor->presented_plane_key()[5]==((1<<16)|3),
             "same-key revision/ui_state update did not present with 0 skips");
+        const auto reject=[](const emberfall::render::Surface&){ return false; };
+        const auto accept=[](const emberfall::render::Surface&){ return true; };
+        require(compositor->present(*game,true,true,reject)==Outcome::SubmitFailed &&
+            !compositor->has_current_presented_plane(*game),
+            "a failed repaint left a stale clean frame eligible for readback");
+        require(compositor->present(*game,false,true,accept)==Outcome::Presented &&
+            compositor->has_current_presented_plane(*game),
+            "a successful retry did not restore clean readback");
 
         // .sav MINICG captures composed frame (0,220,40) while scene_surface() keeps pure (255,0,0).
         require(game->scene_surface().rgb==Bytes({255,0,0}),
@@ -4940,6 +5011,8 @@ int main(){
         const auto key2=game->expected_plane_key();
         require(!scene::scene_plane_key_matches(key1_substate,key2) && key2[1]==2,
             "line 2 did not advance expected_plane_key sequence");
+        require(!compositor->has_current_presented_plane(*game),
+            "the old plane remained eligible after the script advanced");
         const auto before_pending_save=game->snapshot();
         const auto pending_save=scene::GameSession::inspect_pc_save(game->export_presented_pc_save(),64*1024);
         require(!pending_save.pixels.empty() && pending_save.pixels[0]==0xff000000U &&
@@ -4975,6 +5048,8 @@ int main(){
         require(compositor->present(*game,false,true,submit)==Outcome::Presented &&
             submitted.rgb==Bytes({20,40,210}),
             "OVERLAP frame 0 did not start from S_clean=(20,40,210)");
+        require(!compositor->has_current_presented_plane(*game),
+            "a plain transition inherited the previous dialogue readback");
 
         // Concurrent producer/consumer + post-close detached token UAF safety.
         std::thread producer([token=ui_token,key2]{
@@ -5001,38 +5076,47 @@ int main(){
             "detached PlaneMailbox retained pixels or attached state after close");
     });
     suite.test("Scene-only PC thumbnails keep the presented GET buffer intact",[]{
-        Model model;
-        model.extra_messages={"First line","Second line"};
-        model.code.image(0,1);
-        model.code.number(effect,{0,0});
-        model.code.number(effect,{15,73});
-        model.code.print(1,0);
-        model.code.print(2,1);
-        model.code.end();
-        TempGame temp(model);
-        temp.text("init/game.xtx","layerExpand 16\nmessageMiniCGNoMessageFlag 1\n");
-        temp.write("dwq/red.dwq",asset("tiny_red"));
-        scene::GameSession game(temp.root,test_options());
-        require(game.step_frame(0).wait==scene::Wait::Dialogue,"GET fixture did not reach dialogue");
-        scene::StoryCompositor compositor;
-        const auto& mailbox=compositor.mailbox();
-        mailbox->set_attached(true);
-        const std::array<Byte,4> dialogue{10,220,10,255};
-        mailbox->push(dialogue.data(),4,1,1,game.expected_plane_key(),true);
-        using Outcome=scene::StoryCompositor::PresentOutcome;
-        require(compositor.present(game,true,true,[](const auto& frame){return frame.rgb==Bytes({10,220,10});})==
-            Outcome::Presented,"GET fixture did not submit its dialogue frame");
-        const auto before_save=game.snapshot();
-        const auto save=scene::GameSession::inspect_pc_save(game.export_presented_pc_save(),64*1024);
-        require(!save.pixels.empty() && save.pixels[0]==0xffff0000U,
-            "messageMiniCGNoMessageFlag did not use the scene-only thumbnail");
-        require(game.snapshot()==before_save,"exporting a PC thumbnail changed the GET buffer or render state");
-        scene::InputState tap;tap.advance=true;
-        require(game.step_frame(16,tap).wait==scene::Wait::Dialogue,"GET fixture did not advance");
-        const auto before_pending_save=game.snapshot();
-        const auto pending=scene::GameSession::inspect_pc_save(game.export_presented_pc_save(),64*1024);
-        require(!pending.pixels.empty() && pending.pixels[0]==0xff000000U && game.snapshot()==before_pending_save,
-            "export used a stale scene-only thumbnail or changed the pending GET buffer");
+        const auto exercise=[](bool gpu) {
+            Model model;
+            model.extra_messages={"First line","Second line"};
+            model.code.image(0,1);
+            model.code.number(effect,{0,0});
+            model.code.number(effect,{15,73});
+            model.code.print(1,0);
+            model.code.print(2,1);
+            model.code.end();
+            TempGame temp(model);
+            temp.text("init/game.xtx","layerExpand 16\nmessageMiniCGNoMessageFlag 1\n");
+            temp.write("dwq/red.dwq",asset("tiny_red"));
+            scene::GameSession game(temp.root,test_options());
+            require(game.step_frame(0).wait==scene::Wait::Dialogue,"GET fixture did not reach dialogue");
+            scene::StoryCompositor compositor;
+            const auto& mailbox=compositor.mailbox();
+            mailbox->set_attached(true);
+            const std::array<Byte,4> dialogue{10,220,10,255};
+            mailbox->push(dialogue.data(),4,1,1,game.expected_plane_key(),true);
+            using Outcome=scene::StoryCompositor::PresentOutcome;
+            bool submitted_gpu=false;
+            require(compositor.present(game,true,true,[&](const auto& frame){return !gpu && frame.rgb==Bytes({10,220,10});},
+                nullptr,[&](const auto& frame){return submitted_gpu=gpu && frame.scene_gpu;})==
+                Outcome::Presented && submitted_gpu==gpu,"GET fixture did not submit its dialogue frame");
+            const auto first=scene::GameSession::inspect_pc_save(game.export_presented_pc_save(),64*1024);
+            require(!first.pixels.empty() && first.pixels.front()==0xffff0000U &&
+                    game.presented_surface().rgb==Bytes({10,220,10}),"deferred scene thumbnail lost its separate clean frame");
+            const auto before_save=game.snapshot();
+            const auto save=scene::GameSession::inspect_pc_save(game.export_presented_pc_save(),64*1024);
+            require(!save.pixels.empty() && save.pixels[0]==0xffff0000U,
+                "messageMiniCGNoMessageFlag did not use the scene-only thumbnail");
+            require(game.snapshot()==before_save,"exporting a PC thumbnail changed the GET buffer or render state");
+            scene::InputState tap;tap.advance=true;
+            require(game.step_frame(16,tap).wait==scene::Wait::Dialogue,"GET fixture did not advance");
+            const auto before_pending_save=game.snapshot();
+            const auto pending=scene::GameSession::inspect_pc_save(game.export_presented_pc_save(),64*1024);
+            require(!pending.pixels.empty() && pending.pixels[0]==0xff000000U && game.snapshot()==before_pending_save,
+                "export used a stale scene-only thumbnail or changed the pending GET buffer");
+        };
+        exercise(false);
+        exercise(true);
     });
     suite.test("Single-pass StoryCompositor + PlaneMailbox acceptance on local DeadEndAegis [zh] and [zht]",[]{
         const std::filesystem::path dea_root="/mnt/c/Users/a7188/Desktop/\xe9\xad\x94\xe6\xb3\x95\xe5\xb0\x91\xe5\xa5\xb3\xe6\xb6\x88\xe8\x80\x97\xe6\x88\x98\xe7\xba\xbf \xe6\xad\xbb\xe7\xbb\x88\xce\xa9\xe7\xa5\x9e\xe7\x9b\xbe";

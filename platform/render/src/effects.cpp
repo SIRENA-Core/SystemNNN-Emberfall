@@ -1,4 +1,5 @@
 #include "effects.hpp"
+#include "effect_ops.hpp"
 #include "wipes.hpp"
 
 #include <algorithm>
@@ -6,6 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace emberfall::render::effects {
@@ -54,7 +57,7 @@ int spline(float t,float a,float b,float c,float d,bool cubic) {
                           (u*u)*a+2.0F*(t*u)*b+(t*t)*c;
     return static_cast<int>(std::clamp(static_cast<double>(v+0.5F),-10000000.0,10000000.0));
 }
-Point window_origin(const Surface& out,const Layer& layer,const Texture& texture) {
+template<class Output> Point window_origin(const Output& out,const Layer& layer,const Texture& texture) {
     const auto dst=destination(layer);
     return {static_cast<int>(std::clamp(-static_cast<std::int64_t>(dst.x),std::int64_t{0},
                 static_cast<std::int64_t>(texture.canvas_width)-out.width)),
@@ -62,7 +65,7 @@ Point window_origin(const Surface& out,const Layer& layer,const Texture& texture
                 static_cast<std::int64_t>(texture.canvas_height)-out.height))};
 }
 void normal_picture(Surface& out,const Texture& t,Rect src,Rect dst,bool alpha);
-void ordinary(Surface& out,const Layer& layer,bool background) {
+template<class Output> void ordinary(Output& out,const Layer& layer,bool background) {
     if (!layer.texture) return;
     Rect src=layer.source,dst=destination(layer);
     src.width=std::min(src.width,dst.width);src.height=std::min(src.height,dst.height);
@@ -162,7 +165,7 @@ void relief(Surface& out,const Layer& layer) {
         for (std::size_t end_row=stride;end_row<=out.rgb.size();end_row+=stride)
             std::memcpy(out.rgb.data()+end_row-3,out.rgb.data()+end_row-6,3);
 }
-void stretch(Surface& out,const Layer& layer) {
+template<class Output> void stretch(Output& out,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     if (!layer.texture || layer.texture->canvas_width!=w || layer.texture->canvas_height!=h) return;
     const auto& texture=*layer.texture;
@@ -175,23 +178,28 @@ void stretch(Surface& out,const Layer& layer) {
     for (int divisor=2;divisor<=5;++divisor)
         if (w/divisor==dest_w && h/divisor==dest_h) { block=divisor;break; }
     const int step_y=h*256/dest_h;
-    for (int dy=0;dy<dest_h;++dy) for (int dx=0;dx<dest_w;++dx) {
-        std::array<int,4> pixel{};
-        if (block==2) {
-            const auto a=texel(texture,dx*2,dy*2),b=texel(texture,dx*2+1,dy*2),c=texel(texture,dx*2,dy*2+1);
-            // The original two-pixel MMX filter doubles the lower-left sample.
-            for (std::size_t k=0;k<3;++k) pixel[k]=(a[k]+b[k]+c[k]*2)/4;
-        } else if (block>2) {
-            for (int by=0;by<block;++by) for (int bx=0;bx<block;++bx) {
-                const auto color=texel(texture,dx*block+bx,dy*block+by);
-                for (std::size_t k=0;k<3;++k) pixel[k]+=color[k];
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(36,texture,{},{left,top,dest_w,dest_h});
+        op.color={block,step_y,0};
+    } else {
+        for (int dy=0;dy<dest_h;++dy) for (int dx=0;dx<dest_w;++dx) {
+            std::array<int,4> pixel{};
+            if (block==2) {
+                const auto a=texel(texture,dx*2,dy*2),b=texel(texture,dx*2+1,dy*2),c=texel(texture,dx*2,dy*2+1);
+                // The original two-pixel MMX filter doubles the lower-left sample.
+                for (std::size_t k=0;k<3;++k) pixel[k]=(a[k]+b[k]+c[k]*2)/4;
+            } else if (block>2) {
+                for (int by=0;by<block;++by) for (int bx=0;bx<block;++bx) {
+                    const auto color=texel(texture,dx*block+bx,dy*block+by);
+                    for (std::size_t k=0;k<3;++k) pixel[k]+=color[k];
+                }
+                for (std::size_t k=0;k<3;++k) pixel[k]/=block*block;
+            } else {
+                pixel=texel(texture,dx*w/dest_w,dy*step_y/256);
             }
-            for (std::size_t k=0;k<3;++k) pixel[k]/=block*block;
-        } else {
-            pixel=texel(texture,dx*w/dest_w,dy*step_y/256);
+            const auto index=(static_cast<std::size_t>(top+dy)*out.width+static_cast<unsigned>(left+dx))*3;
+            for (std::size_t c=0;c<3;++c) out.rgb[index+c]=static_cast<Byte>(pixel[c]);
         }
-        const auto index=(static_cast<std::size_t>(top+dy)*out.width+static_cast<unsigned>(left+dx))*3;
-        for (std::size_t c=0;c<3;++c) out.rgb[index+c]=static_cast<Byte>(pixel[c]);
     }
 }
 int balance_curve(int type,int light) {
@@ -208,7 +216,7 @@ int balance_curve(int type,int light) {
     default: return 255;
     }
 }
-void color_balance(Surface& out,const Layer& layer) {
+template<class Output> void color_balance(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     std::array<int,3> shift{};
     for (std::size_t c=0;c<3;++c)
@@ -224,31 +232,47 @@ void color_balance(Surface& out,const Layer& layer) {
         for (std::size_t c=0;c<3;++c)
             table[i][c]=static_cast<int>(std::clamp(delta[c]-adjust/weight[c]*0.33333F,-255.0F,255.0F));
     }
-    character_pixels(out,layer,[&](Byte* dst,const Byte* src) {
-        const int a=src[3];
-        if (!a) return;
-        const auto light=static_cast<std::size_t>((77*src[0]+150*src[1]+29*src[2])>>8);
-        for (std::size_t c=0;c<3;++c) {
-            const int shade=std::clamp(src[c]+table[light][c],0,255);
-            dst[c]=static_cast<Byte>((shade*a+dst[c]*(256-a))>>8);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        Table lut(2,256);
+        for (std::size_t i=0;i<table.size();++i) {
+            lut.pair(i*2,table[i][0],table[i][1]);
+            lut.pair(i*2+1,table[i][2],0);
         }
-    });
+        auto& op=out.image(120,*layer.texture,layer.source,destination(layer));
+        op.detail_texture=lut.image;
+    } else {
+        character_pixels(out,layer,[&](Byte* dst,const Byte* src) {
+            const int a=src[3];
+            if (!a) return;
+            const auto light=static_cast<std::size_t>((77*src[0]+150*src[1]+29*src[2])>>8);
+            for (std::size_t c=0;c<3;++c) {
+                const int shade=std::clamp(src[c]+table[light][c],0,255);
+                dst[c]=static_cast<Byte>((shade*a+dst[c]*(256-a))>>8);
+            }
+        });
+    }
 }
-void psychedelic(Surface& out,const Layer& layer) {
+template<class Output> void psychedelic(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     std::array<int,3> multiply{},add{};
     for (std::size_t c=0;c<3;++c) {
         multiply[c]=fixed_percent(layer,value(layer,6+c),value(layer,3+c),value(layer,1),value(layer,2))&65535;
         add[c]=interpolate(layer,value(layer,12+c),value(layer,9+c),value(layer,15),value(layer,16))&255;
     }
-    character_pixels(out,layer,[&](Byte* dst,const Byte* src) {
-        const int a=src[3];
-        if (!a) return;
-        for (std::size_t c=0;c<3;++c) {
-            const int shade=((((src[c]*multiply[c])&65535)>>8)+add[c])&255;
-            dst[c]=static_cast<Byte>(a==255?shade:(shade*(a+1)+dst[c]*(255-a))>>8);
-        }
-    });
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(130,*layer.texture,layer.source,destination(layer));
+        op.color=multiply;
+        op.add=add;
+    } else {
+        character_pixels(out,layer,[&](Byte* dst,const Byte* src) {
+            const int a=src[3];
+            if (!a) return;
+            for (std::size_t c=0;c<3;++c) {
+                const int shade=((((src[c]*multiply[c])&65535)>>8)+add[c])&255;
+                dst[c]=static_cast<Byte>(a==255?shade:(shade*(a+1)+dst[c]*(255-a))>>8);
+            }
+        });
+    }
 }
 void chara_bure_tick(Layer& layer) {
     auto& p=layer.parameters;
@@ -265,7 +289,7 @@ void chara_bure_tick(Layer& layer) {
     if ((random_next(seed)&0x7fffU)%100<50) p[25]=-p[25];
     p[20]=0;
 }
-void chara_bure(Surface& out,const Layer& layer,unsigned slot) {
+template<class Output> void chara_bure(Output& out,const Layer& layer,unsigned slot) {
     if (!layer.texture) return;
     const auto tick=static_cast<unsigned>(std::max(0,value(layer,20)));
     const int length=value(layer,21),type=value(layer,6),delay=value(layer,7);
@@ -292,7 +316,7 @@ int animation_index(unsigned count,int step,int patterns,bool loop) {
     const int index=static_cast<int>(count/static_cast<unsigned>(std::max(1,step)));
     return loop?index%patterns:std::min(index,patterns-1);
 }
-void buffer_animation(Surface& out,const std::array<Layer,32>& layers,const Layer& layer) {
+template<class Output> void buffer_animation(Output& out,const std::array<Layer,32>& layers,const Layer& layer) {
     const int start=value(layer,4);
     const int frame=animation_index(layer.count,value(layer,2),std::max(1,value(layer,1)),value(layer,3)!=0);
     const auto index=std::clamp(static_cast<std::int64_t>(start)+frame,std::int64_t{0},std::int64_t{15});
@@ -307,7 +331,7 @@ void buffer_animation(Surface& out,const std::array<Layer,32>& layers,const Laye
         translucent_picture(out,*buffer.texture,src,dst,percent);
     }
 }
-void sprite_animation(Surface& out,const Layer& layer) {
+template<class Output> void sprite_animation(Output& out,const Layer& layer) {
     const int length=static_cast<int>(duration(layer));
     if (!layer.texture || layer.count>=static_cast<unsigned>(length)) return;
     const auto& texture=*layer.texture;
@@ -360,7 +384,7 @@ void advance_face(Layer& layer) {
         new_face_cycle(layer);
     else p[13]=static_cast<int>(tick+skip);
 }
-void face_animation(Surface& out,const std::array<Layer,32>& layers,unsigned slot,bool speaking) {
+template<class Output> void face_animation(Output& out,const std::array<Layer,32>& layers,unsigned slot,bool speaking) {
     const auto& layer=layers[slot];
     const auto phase=static_cast<std::int64_t>(value(layer,13))-value(layer,14);
     const int mode=value(layer,6);
@@ -401,7 +425,7 @@ void scaled_sprite(Surface& out,const Texture& texture,Rect src,Rect dst,int per
                 ((sample[c]*alpha)>>8)+((out.rgb[at+c]*(255-alpha))>>8));
     }
 }
-void sentence(Surface& out,const Layer& layer) {
+template<class Output> void sentence(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;
     const int w=value(layer,1),h=value(layer,2);
@@ -448,14 +472,15 @@ void sentence(Surface& out,const Layer& layer) {
     default:break;
     }
 }
-void once(Surface& out,const Layer& layer,bool background) {
+template<class Output> void once(Output& out,const Layer& layer,bool background) {
     const auto count=static_cast<std::int64_t>(layer.count);
     const auto begin=static_cast<std::int64_t>(value(layer,1));
     if (!layer.effect_state->once_drawn || (count>=begin && count<begin+value(layer,2)))
         ordinary(out,layer,background);
-    layer.effect_state->once_drawn=true;
+    // GPU scene preparation can fail. Only the presenter commits its draw.
+    if constexpr (std::is_same_v<Output,Surface>) layer.effect_state->once_drawn=true;
 }
-void full_animation(Surface& out,const Layer& layer,const AnimationTexture& animation) {
+template<class Output> void full_animation(Output& out,const Layer& layer,const AnimationTexture& animation) {
     if (!animation) return;
     const int number=value(layer,1);
     const auto frame=std::min(layer.count,std::max(1U,duration(layer))-1U)/
@@ -484,7 +509,7 @@ void blend_animation_frames(Surface& out,const Texture& first,Point a_pos,const 
                 ((out.rgb[at+c]*remaining)>>14)));
     }
 }
-void external_animation(Surface& out,const Layer& layer,bool background,
+template<class Output> void external_animation(Output& out,const Layer& layer,bool background,
                         const AnimationTexture& animation,bool off) {
     if (!animation) return;
     const auto image=[&](int frame) { return animation("bg/bganime"+std::to_string(frame)); };
@@ -507,7 +532,7 @@ void external_animation(Surface& out,const Layer& layer,bool background,
     }
     normal_picture(out,*texture,src,dst,!background && !layer.opaque);
 }
-void turn_new(Surface& out,const Layer& l) {
+template<class Output> void turn_new(Output& out,const Layer& l) {
     if (!l.texture || !l.texture->has_mask) return;
     const auto p=[&](std::size_t i){return value(l,i);};
     const int opacity=std::clamp(interpolate(l,p(12),p(11),p(17),p(18)),0,100);
@@ -540,37 +565,92 @@ void turn_new(Surface& out,const Layer& l) {
     const int right=static_cast<int>(std::clamp(max_x+2,0.0,static_cast<double>(out.width)));
     const int top=static_cast<int>(std::clamp(min_y-2,0.0,static_cast<double>(out.height)));
     const int bottom=static_cast<int>(std::clamp(max_y+2,0.0,static_cast<double>(out.height)));
+    if (left>=right || top>=bottom) return;
+    const bool filtered=p(2)==1;
+    [[maybe_unused]] std::optional<Table> uv;
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        const auto w=static_cast<unsigned>(right-left),h=static_cast<unsigned>(bottom-top);
+        if (texture.canvas_width>8192 || texture.canvas_height>8192) {out.ok=false;return;}
+        auto& op=out.image(140,texture,{100/zx,100/zy,texture.canvas_width,texture.canvas_height},
+                           {left,top,right-left,bottom-top});
+        op.color={p(1),filtered?1:0,0};
+        op.add=clamp_color(add,-255);
+        op.alpha=opacity;
+        if (!filtered && !normalized) {
+            // Without rotation, X and Y are separable. No per-pixel map.
+            Table axes(std::max(w,h),1);
+            for (unsigned i=0;i<std::max(w,h);++i) {
+                const double fx=cx+((left+static_cast<int>(i))-screen_x)*100/zx+0.5;
+                const double fy=cy+((top+static_cast<int>(i))-screen_y)*100/zy+0.5;
+                axes.pair(i,fx>=0 && fx<texture.canvas_width?static_cast<int>(fx):-1,
+                            fy>=0 && fy<texture.canvas_height?static_cast<int>(fy):-1);
+            }
+            op.color[1]=-1;
+            op.detail_texture=axes.image;
+            return;
+        }
+        // The PC uses double precision for the inverse transform and
+        // truncates four weights separately. Only UVs and weights are
+        // transferred. Texture fetches, filtering and compositing stay GPU.
+        const unsigned planes=filtered?2U:1U;
+        if (h*planes>8192 || w*h*planes>8388608) {out.ok=false;return;}
+        uv.emplace(w,h*planes);
+        op.detail_texture=uv->image;
+    }
     for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
         const double dx=x-screen_x,dy=y-screen_y;
         const double fx=cx+(cs*dx-sn*dy)*100/zx+0.5,fy=cy+(sn*dx+cs*dy)*100/zy+0.5;
         if (fx<0 || fy<0 || fx>=texture.canvas_width || fy>=texture.canvas_height) continue;
         const int sx=static_cast<int>(fx),sy=static_cast<int>(fy);
-        auto src=texel(texture,sx,sy);
-        if (p(2)==1) {
+        std::array<int,4> src{};
+        if constexpr (std::is_same_v<Output,Surface>) src=texel(texture,sx,sy);
+        [[maybe_unused]] unsigned neighbors=0;
+        [[maybe_unused]] unsigned weights=0;
+        if (filtered) {
             const double ax0=fx-sx,ay0=fy-sy;
             const double ax=ax0>=0.5?1.5-ax0:0.5+ax0,ay=ay0>=0.5?1.5-ay0:0.5+ay0;
             const double xx=fx+(ax0>=0.5?1:-1)*100.0/zx,yy=fy+(ay0>=0.5?1:-1)*100.0/zy;
             const int tx=xx>=0 && xx<texture.canvas_width?static_cast<int>(xx):sx;
             const int ty=yy>=0 && yy<texture.canvas_height?static_cast<int>(yy):sy;
-            const auto s10=texel(texture,tx,sy),s01=texel(texture,sx,ty),s11=texel(texture,tx,ty);
             const int w00=static_cast<int>(ax*ay*256),w10=static_cast<int>((1-ax)*ay*256);
             const int w01=static_cast<int>(ax*(1-ay)*256),w11=static_cast<int>((1-ax)*(1-ay)*256);
-            for (std::size_t c=0;c<4;++c) src[c]=(src[c]*w00+s10[c]*w10+s01[c]*w01+s11[c]*w11)>>8;
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                // A neighbor is the floor or the ceiling of one zoomed
+                // texel away. Out-of-range neighbors fall back to self.
+                const auto code=[&](double coord,int base,int limit,int scale) {
+                    const auto delta=static_cast<int>(std::floor(coord))-base;
+                    const auto magnitude=coord<0 || coord>=limit?1:std::abs(delta)-100/scale;
+                    if (magnitude<0 || magnitude>1) out.ok=false;
+                    return (delta<0?2U:0U)|static_cast<unsigned>(magnitude);
+                };
+                neighbors=code(xx,sx,texture.canvas_width,zx)|(code(yy,sy,texture.canvas_height,zy)<<2U);
+                weights=static_cast<unsigned>(w00&255)|(static_cast<unsigned>(w10)<<8U)|
+                    (static_cast<unsigned>(w01)<<16U)|(static_cast<unsigned>(w11)<<24U);
+            } else {
+                const auto s10=texel(texture,tx,sy),s01=texel(texture,sx,ty),s11=texel(texture,tx,ty);
+                for (std::size_t c=0;c<4;++c) src[c]=(src[c]*w00+s10[c]*w10+s01[c]*w01+s11[c]*w11)>>8;
+            }
         }
-        if (!src[3]) continue;
-        const int alpha=256*src[3]*opacity/(100*255);
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c) {
-            const int color=static_cast<int>(std::clamp(static_cast<std::int64_t>(src[c])+add[c],std::int64_t{0},std::int64_t{255}));
-            int v=color;
-            if (p(1)==0 && (src[3]!=255 || opacity!=100)) v=(color*alpha+out.rgb[di+c]*(256-alpha))>>8;
-            if (p(1)==1) v=std::min(255,out.rgb[di+c]+((color*alpha)>>8));
-            if (p(1)==2) v=std::max(0,out.rgb[di+c]-((color*alpha)>>8));
-            out.rgb[di+c]=static_cast<Byte>(v);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const auto i=static_cast<std::size_t>(y-top)*static_cast<unsigned>(right-left)+static_cast<unsigned>(x-left);
+            uv->word(i,(1U<<30U)|(neighbors<<26U)|(static_cast<unsigned>(sy)<<13U)|static_cast<unsigned>(sx));
+            if (filtered) uv->word(i+static_cast<unsigned>((right-left)*(bottom-top)),weights);
+        } else {
+            if (!src[3]) continue;
+            const int alpha=256*src[3]*opacity/(100*255);
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) {
+                const int color=static_cast<int>(std::clamp(static_cast<std::int64_t>(src[c])+add[c],std::int64_t{0},std::int64_t{255}));
+                int v=color;
+                if (p(1)==0 && (src[3]!=255 || opacity!=100)) v=(color*alpha+out.rgb[di+c]*(256-alpha))>>8;
+                if (p(1)==1) v=std::min(255,out.rgb[di+c]+((color*alpha)>>8));
+                if (p(1)==2) v=std::max(0,out.rgb[di+c]-((color*alpha)>>8));
+                out.rgb[di+c]=static_cast<Byte>(v);
+            }
         }
     }
 }
-void turn(Surface& out,const Layer& l) {
+template<class Output> void turn(Output& out,const Layer& l) {
     if (!l.texture) return;
     const auto p=[&](std::size_t i){return value(l,i);};
     const auto& texture=*l.texture;
@@ -609,21 +689,35 @@ void turn(Surface& out,const Layer& l) {
     const auto x0=fixed(co*-screen_x-si*-screen_y+origin_x+0.5);
     const auto y0=fixed(si*-screen_x+co*-screen_y+origin_y+0.5);
     const auto xx=fixed(co),xy=fixed(-si),yx=fixed(si),yy=fixed(co);
-    for (int y=0;y<static_cast<int>(out.height);++y) for (int x=0;x<static_cast<int>(out.width);++x) {
-        const auto sx=(x0+xx*x+xy*y)>>16,sy=(y0+yx*x+yy*y)>>16;
-        if (sx<0 || sy<0 || sx>=texture.canvas_width || sy>=texture.canvas_height) continue;
-        const auto src=texel(texture,static_cast<int>(sx),static_cast<int>(sy));
-        if (mode==1 && src[0]==key[0] && src[1]==key[1] && src[2]==key[2]) continue;
-        if (mode!=0 && mode!=1 && !src[3]) continue;
-        const int alpha=mode==0 || mode==1?255:(src[3]*(256*opacity/100))>>8;
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c) {
-            const int col=static_cast<int>(std::clamp(static_cast<std::int64_t>(src[c])+add[c],std::int64_t{0},std::int64_t{255}));
-            out.rgb[di+c]=static_cast<Byte>(alpha==255?col:((col*alpha)>>8)+((out.rgb[di+c]*(256-alpha))>>8));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        if (std::abs(x0)+std::abs(xx)*out.width+std::abs(xy)*out.height>INT32_MAX ||
+            std::abs(y0)+std::abs(yx)*out.width+std::abs(yy)*out.height>INT32_MAX) {
+            out.ok=false;return;
+        }
+        auto& op=out.image(64,texture,{},{});
+        op.destination={static_cast<int>(x0),static_cast<int>(y0),texture.canvas_width,texture.canvas_height};
+        op.source={static_cast<int>(xx),static_cast<int>(xy),static_cast<int>(yx),static_cast<int>(yy)};
+        op.opacity=opacity;
+        op.alpha=mode;
+        op.add=clamp_color(add,-255);
+        op.color={key[0],key[1],key[2]};
+    } else {
+        for (int y=0;y<static_cast<int>(out.height);++y) for (int x=0;x<static_cast<int>(out.width);++x) {
+            const auto sx=(x0+xx*x+xy*y)>>16,sy=(y0+yx*x+yy*y)>>16;
+            if (sx<0 || sy<0 || sx>=texture.canvas_width || sy>=texture.canvas_height) continue;
+            const auto src=texel(texture,static_cast<int>(sx),static_cast<int>(sy));
+            if (mode==1 && src[0]==key[0] && src[1]==key[1] && src[2]==key[2]) continue;
+            if (mode!=0 && mode!=1 && !src[3]) continue;
+            const int alpha=mode==0 || mode==1?255:(src[3]*(256*opacity/100))>>8;
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) {
+                const int col=static_cast<int>(std::clamp(static_cast<std::int64_t>(src[c])+add[c],std::int64_t{0},std::int64_t{255}));
+                out.rgb[di+c]=static_cast<Byte>(alpha==255?col:((col*alpha)>>8)+((out.rgb[di+c]*(256-alpha))>>8));
+            }
         }
     }
 }
-void bura(Surface& out,const Layer& l) {
+template<class Output> void bura(Output& out,const Layer& l) {
     const auto p=[&](std::size_t i){return value(l,i);};
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const int count=static_cast<int>(l.count),length=std::max(1,static_cast<int>(duration(l)));
@@ -637,6 +731,10 @@ void bura(Surface& out,const Layer& l) {
     const int ps=interpolate(l,p(6),p(5),p(9),p(10));
     const int a=static_cast<int>(std::clamp(static_cast<std::int64_t>(ps)*256/100,std::int64_t{0},std::int64_t{256}));
     const int b=static_cast<int>(std::clamp((100-static_cast<std::int64_t>(ps))*256/100,std::int64_t{0},std::int64_t{256}));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.effect(74);
+        op.color={a,b,cx};op.alpha=cy;
+    }
     for (int half_y=0;half_y<2;++half_y) for (int half_x=0;half_x<2;++half_x) {
         const int span_x=half_x?w-cx:cx,span_y=half_y?h-cy:cy;
         if (!span_x || !span_y) continue;
@@ -646,23 +744,37 @@ void bura(Surface& out,const Layer& l) {
         const auto start_x=std::clamp(fixed(src_x),std::int64_t{0},(static_cast<std::int64_t>(w)<<16)-1);
         const auto start_y=std::clamp(fixed(src_y),std::int64_t{0},(static_cast<std::int64_t>(h)<<16)-1);
         const auto step_x=fixed((cx-src_x)/span_x),step_y=fixed((cy-src_y)/span_y);
-        for (int yy=0;yy<span_y;++yy) {
-            const int py=static_cast<int>((start_y+step_y*yy)>>16);
-            if (py<0 || py>=h) continue;
-            const int dy=half_y?h-1-yy:yy;
-            for (int xx=0;xx<span_x;++xx) {
-                const int px=static_cast<int>((start_x+step_x*xx)>>16);
-                if (px<0 || px>=w) continue;
-                const int dx=half_x?w-1-xx:xx;
-                const auto src=(static_cast<std::size_t>(py)*out.width+static_cast<unsigned>(px))*3;
-                const auto dst=(static_cast<std::size_t>(dy)*out.width+static_cast<unsigned>(dx))*3;
-                for (std::size_t c=0;c<3;++c)
-                    out.rgb[dst+c]=static_cast<Byte>((out.rgb[src+c]*a+out.rgb[dst+c]*b)>>8);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            // GPU reads the previous pass. A truncated coordinate that refers
+            // back into a quadrant already modified by the CPU is not equivalent.
+            if (((start_x+step_x*(span_x-1))>>16)!=(half_x?cx:cx-1) ||
+                ((start_y+step_y*(span_y-1))>>16)!=(half_y?cy:cy-1)) {out.ok=false;return;}
+            // The two axes are separable. Share the four half-axis transforms
+            // between quadrants and draw the whole screen in a single pass.
+            auto& op=out.ops.back();
+            (half_x?op.source.width:op.source.x)=static_cast<int>(start_x);
+            (half_y?op.source.height:op.source.y)=static_cast<int>(start_y);
+            (half_x?op.destination.width:op.destination.x)=static_cast<int>(step_x);
+            (half_y?op.destination.height:op.destination.y)=static_cast<int>(step_y);
+        } else {
+            for (int yy=0;yy<span_y;++yy) {
+                const int py=static_cast<int>((start_y+step_y*yy)>>16);
+                if (py<0 || py>=h) continue;
+                const int dy=half_y?h-1-yy:yy;
+                for (int xx=0;xx<span_x;++xx) {
+                    const int px=static_cast<int>((start_x+step_x*xx)>>16);
+                    if (px<0 || px>=w) continue;
+                    const int dx=half_x?w-1-xx:xx;
+                    const auto src=(static_cast<std::size_t>(py)*out.width+static_cast<unsigned>(px))*3;
+                    const auto dst=(static_cast<std::size_t>(dy)*out.width+static_cast<unsigned>(dx))*3;
+                    for (std::size_t c=0;c<3;++c)
+                        out.rgb[dst+c]=static_cast<Byte>((out.rgb[src+c]*a+out.rgb[dst+c]*b)>>8);
+                }
             }
         }
     }
 }
-void change(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void change(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& l=layers[slot];
     if (!l.texture || value(l,1)<0 || value(l,1)>=static_cast<int>(layers.size())) return;
     const auto& other=layers[static_cast<unsigned>(value(l,1))];
@@ -685,26 +797,34 @@ void change(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
     if (!intersects(*l.texture) || !intersects(*other.texture)) return;
     const auto right=std::min<std::int64_t>(out.width,static_cast<std::int64_t>(dst.x)+w);
     const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(dst.y)+h);
-    for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
-        const int sx=clamp_int(static_cast<std::int64_t>(l.source.x)+x-dst.x);
-        const int sy=clamp_int(static_cast<std::int64_t>(l.source.y)+y-dst.y);
-        if (sx<0 || sy<0 || sx>=l.texture->canvas_width || sy>=l.texture->canvas_height) continue;
-        const auto contains=[&](const Texture& t) {
-            return sx>=t.content.x && sy>=t.content.y && static_cast<std::int64_t>(sx)<static_cast<std::int64_t>(t.content.x)+t.content.width &&
-                   static_cast<std::int64_t>(sy)<static_cast<std::int64_t>(t.content.y)+t.content.height;
-        };
-        if (!contains(*l.texture) && !contains(*other.texture)) continue;
-        const auto s1=texel(*l.texture,sx,sy),s2=texel(*other.texture,sx,sy);
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        if (!l.texture->has_mask || !other.texture->has_mask) {
-            for (std::size_t c=0;c<3;++c)
-                out.rgb[di+c]=static_cast<Byte>(std::min(255,((s1[c]*ps1)>>8)+((s2[c]*ps2)>>8)));
-            continue;
-        }
-        const int alpha1=(ps1*s1[3])>>8,alpha2=(ps2*s2[3])>>8,total=alpha1+alpha2;
-        for (std::size_t c=0;c<3;++c) {
-            const int src=std::clamp((s1[c]*alpha1+s2[c]*alpha2)>>8,0,255);
-            out.rgb[di+c]=static_cast<Byte>(std::clamp((src*total+out.rgb[di+c]*(256-total))>>8,0,255));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(40,*l.texture,l.source,{dst.x,dst.y,w,h});
+        op.detail_texture=other.texture;
+        op.color={ps1,ps2,l.texture->has_mask?1:0};
+        op.add={l.texture->canvas_width,l.texture->canvas_height,0};
+        if (!gpu_rect(other.texture->content)) out.ok=false;
+    } else {
+        for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
+            const int sx=clamp_int(static_cast<std::int64_t>(l.source.x)+x-dst.x);
+            const int sy=clamp_int(static_cast<std::int64_t>(l.source.y)+y-dst.y);
+            if (sx<0 || sy<0 || sx>=l.texture->canvas_width || sy>=l.texture->canvas_height) continue;
+            const auto contains=[&](const Texture& t) {
+                return sx>=t.content.x && sy>=t.content.y && static_cast<std::int64_t>(sx)<static_cast<std::int64_t>(t.content.x)+t.content.width &&
+                       static_cast<std::int64_t>(sy)<static_cast<std::int64_t>(t.content.y)+t.content.height;
+            };
+            if (!contains(*l.texture) && !contains(*other.texture)) continue;
+            const auto s1=texel(*l.texture,sx,sy),s2=texel(*other.texture,sx,sy);
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            if (!l.texture->has_mask || !other.texture->has_mask) {
+                for (std::size_t c=0;c<3;++c)
+                    out.rgb[di+c]=static_cast<Byte>(std::min(255,((s1[c]*ps1)>>8)+((s2[c]*ps2)>>8)));
+                continue;
+            }
+            const int alpha1=(ps1*s1[3])>>8,alpha2=(ps2*s2[3])>>8,total=alpha1+alpha2;
+            for (std::size_t c=0;c<3;++c) {
+                const int src=std::clamp((s1[c]*alpha1+s2[c]*alpha2)>>8,0,255);
+                out.rgb[di+c]=static_cast<Byte>(std::clamp((src*total+out.rgb[di+c]*(256-total))>>8,0,255));
+            }
         }
     }
 }
@@ -746,7 +866,7 @@ void metal(Surface& out,const Layer& l) {
         }
     }
 }
-void chara_mosaic(Surface& out,const Layer& l) {
+template<class Output> void chara_mosaic(Output& out,const Layer& l) {
     if (!l.texture || !l.texture->has_mask) return;
     const auto p=[&](std::size_t i){return value(l,i);};
     const auto& t=*l.texture;
@@ -765,17 +885,39 @@ void chara_mosaic(Surface& out,const Layer& l) {
         static_cast<std::int64_t>(dst.y)+sy+sh,ty+th});
     const auto dr=std::min(w,static_cast<std::int64_t>(dst.x)+t.canvas_width);
     const auto db=std::min(h,static_cast<std::int64_t>(dst.y)+t.canvas_height);
-    for (int y=std::max(0,dst.y);y<db;++y) for (int x=std::max(0,dst.x);x<dr;++x) {
-        if (x>=left && x<right && y>=top && y<bottom) continue;
-        const auto src=texel(t,clamp_int(static_cast<std::int64_t>(x)-dst.x),clamp_int(static_cast<std::int64_t>(y)-dst.y));
-        const int a=src[3];
-        if (!a) continue;
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c)
-            out.rgb[di+c]=static_cast<Byte>(a==255?src[c]:((src[c]*a)>>8)+((out.rgb[di+c]*(256-a))>>8));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        if (left>=right || top>=bottom) {
+            const Rect r{0,0,t.canvas_width,t.canvas_height};
+            normal_picture(out,t,r,{dst.x,dst.y,r.width,r.height},true);
+            return;
+        }
+    } else {
+        for (int y=std::max(0,dst.y);y<db;++y) for (int x=std::max(0,dst.x);x<dr;++x) {
+            if (x>=left && x<right && y>=top && y<bottom) continue;
+            const auto src=texel(t,clamp_int(static_cast<std::int64_t>(x)-dst.x),clamp_int(static_cast<std::int64_t>(y)-dst.y));
+            const int a=src[3];
+            if (!a) continue;
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c)
+                out.rgb[di+c]=static_cast<Byte>(a==255?src[c]:((src[c]*a)>>8)+((out.rgb[di+c]*(256-a))>>8));
+        }
     }
     if (left>=right || top>=bottom) return;
     const int bw=std::max(1,p(1)),bh=std::max(1,p(2));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        const auto cells=((right-left+bw-1)/bw)*((bottom-top+bh-1)/bh);
+        if (cells>8388608) {out.ok=false;return;}
+    }
+    [[maybe_unused]] auto samples=[&] {
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            Table table(static_cast<unsigned>((right-left+bw-1)/bw),static_cast<unsigned>((bottom-top+bh-1)/bh));
+            auto& op=out.image(139,t,{static_cast<int>(left),static_cast<int>(top),static_cast<int>(right-left),static_cast<int>(bottom-top)},
+                               {dst.x,dst.y,t.canvas_width,t.canvas_height});
+            op.color={std::min(bw,static_cast<int>(w)),std::min(bh,static_cast<int>(h)),p(13)};
+            op.alpha=p(14)?std::clamp(p(15),0,100):-1;
+            op.detail_texture=table.image;return table;
+        } else return NoTable{};
+    }();
     std::uint32_t seed=l.effect_state->seed^(l.count*0x9e3779b9U);
     for (auto y=top;y<bottom;) {
         const int size_y=static_cast<int>(std::min<std::int64_t>(bh,bottom-y));
@@ -797,16 +939,21 @@ void chara_mosaic(Surface& out,const Layer& l) {
                     if (sample[3]) break;
                 }
             }
-            if (sample[3]) for (int yy=0;yy<size_y;++yy) for (int xx=0;xx<size_x;++xx) {
-                const auto di=(static_cast<std::size_t>(y+yy)*out.width+static_cast<unsigned>(x+xx))*3;
-                const auto original=texel(t,clamp_int(x+xx-dst.x),clamp_int(y+yy-dst.y));
-                const int percent=p(14)==0?(sample[3]==255?100:sample[3]*100/255):p(15);
-                const int alpha=std::clamp(percent,0,100)*256/100;
-                for (std::size_t c=0;c<3;++c) {
-                    const int v=p(13)==0?(original[3]==255?sample[c]:
-                        (sample[c]*original[3]+out.rgb[di+c]*(255-original[3]))>>8):
-                        (sample[c]*alpha+out.rgb[di+c]*(256-alpha))>>8;
-                    if (p(13)!=0 || original[3]) out.rgb[di+c]=static_cast<Byte>(v);
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                const auto n=static_cast<std::size_t>((y-top)/bh)*samples.image->pixels.width+static_cast<std::size_t>((x-left)/bw);
+                samples.pair(n,clamp_int(x+rx-dst.x),clamp_int(y+ry-dst.y));
+            } else {
+                if (sample[3]) for (int yy=0;yy<size_y;++yy) for (int xx=0;xx<size_x;++xx) {
+                    const auto di=(static_cast<std::size_t>(y+yy)*out.width+static_cast<unsigned>(x+xx))*3;
+                    const auto original=texel(t,clamp_int(x+xx-dst.x),clamp_int(y+yy-dst.y));
+                    const int percent=p(14)==0?(sample[3]==255?100:sample[3]*100/255):p(15);
+                    const int alpha=std::clamp(percent,0,100)*256/100;
+                    for (std::size_t c=0;c<3;++c) {
+                        const int v=p(13)==0?(original[3]==255?sample[c]:
+                            (sample[c]*original[3]+out.rgb[di+c]*(255-original[3]))>>8):
+                            (sample[c]*alpha+out.rgb[di+c]*(256-alpha))>>8;
+                        if (p(13)!=0 || original[3]) out.rgb[di+c]=static_cast<Byte>(v);
+                    }
                 }
             }
             x+=size_x;
@@ -828,7 +975,7 @@ int circle_extent(int width,int height) {
     const auto w=static_cast<std::int64_t>(width),h=static_cast<std::int64_t>(height);
     return static_cast<int>(std::sqrt(static_cast<double>(w*w+h*h/4))+0.5);
 }
-void circular_mask(Surface& out,const Layer& layer) {
+template<class Output> void circular_mask(Output& out,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const int end=value(layer,3);
     if (layer.count>=duration(layer) && end>=circle_extent(w,h)) return;
@@ -840,16 +987,25 @@ void circular_mask(Surface& out,const Layer& layer) {
     const auto radius=std::max<std::int64_t>(1,start+((end-start)*count+length/2)/length);
     const auto cx=static_cast<std::int64_t>(value(layer,1)),cy=static_cast<std::int64_t>(value(layer,2));
     const auto bound=[&](std::int64_t x) { return static_cast<int>(std::clamp(x,std::int64_t{0},static_cast<std::int64_t>(w))); };
+    [[maybe_unused]] auto rows=effect_rows(out,28,{});
+    if constexpr (std::is_same_v<Output,GpuCanvas>) out.ops.back().color=color;
     for (int y=0;y<h;++y) {
         const auto dy=std::abs(y-cy);
-        if (dy>=radius) { box(out,0,y,w,1,color,100);continue; }
+        if (dy>=radius) {
+            if constexpr (std::is_same_v<Output,Surface>) box(out,0,y,w,1,color,100);
+            continue;
+        }
         const auto extent=static_cast<std::int64_t>(std::sqrt(static_cast<double>((radius-dy)*(radius+dy)))+0.5);
         const int left=bound(cx-extent+1),right=bound(cx+extent);
-        box(out,0,y,left,1,color,100);
-        box(out,right,y,w-right,1,color,100);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            rows.pair(static_cast<unsigned>(y),left,right);
+        } else {
+            box(out,0,y,left,1,color,100);
+            box(out,right,y,w-right,1,color,100);
+        }
     }
 }
-void remembered_edges(Surface& out,const Layer& layer) {
+template<class Output> void remembered_edges(Output& out,const Layer& layer) {
     constexpr std::array<double,4> temporal{0.0345698,0.002178934,0.04425678,0.001234786};
     constexpr std::array<double,4> phase{0,4,11,15},spatial{0.05145735,0.0362343,0.053232,0.03417};
     constexpr std::array<double,4> amplitude{15,23,17,20},swing{0.3,0.22,0.27,0.19},swing_phase{2,3,5,7};
@@ -868,6 +1024,7 @@ void remembered_edges(Surface& out,const Layer& layer) {
                                  static_cast<int>(offset[2]+offset[3]+0.5)+w-64};
     };
     const auto upper=bounds(arc),lower=bounds(h-arc-1);
+    [[maybe_unused]] auto rows=effect_rows(out,26,{});
     for (int y=0;y<h;++y) {
         auto [left,right]=bounds(y);
         if (y<arc) {
@@ -879,19 +1036,24 @@ void remembered_edges(Surface& out,const Layer& layer) {
             left=std::min(span/2-1,left+delta);right=std::max(span/2+1,right-delta);
         }
         const int start_left=left+64,start_right=right-64;
-        const auto row=static_cast<std::size_t>(y)*out.width*3;
-        const auto brighten=[&](int x,int amount) {
-            for (std::size_t c=0;c<3;++c) {
-                auto& channel=out.rgb[row+static_cast<std::size_t>(x)*3+c];
-                channel=static_cast<Byte>(std::min(255,channel+amount));
-            }
-        };
-        if (start_left>=0)
-            for (int x=0;x<std::min(w,(start_left/2+1)*2);++x)
-                brighten(x,(start_left/2-x/2)*4);
-        if (start_right>=0 && start_right<w)
-            for (int x=start_right/2*2;x<w/2*2;++x)
-                brighten(x,(x/2-start_right/2)*4);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            if (!gpu_coord(start_left) || !gpu_coord(start_right)) {out.ok=false;return;}
+            rows.pair(static_cast<unsigned>(y),start_left,start_right);
+        } else {
+            const auto row=static_cast<std::size_t>(y)*out.width*3;
+            const auto brighten=[&](int x,int amount) {
+                for (std::size_t c=0;c<3;++c) {
+                    auto& channel=out.rgb[row+static_cast<std::size_t>(x)*3+c];
+                    channel=static_cast<Byte>(std::min(255,channel+amount));
+                }
+            };
+            if (start_left>=0)
+                for (int x=0;x<std::min(w,(start_left/2+1)*2);++x)
+                    brighten(x,(start_left/2-x/2)*4);
+            if (start_right>=0 && start_right<w)
+                for (int x=start_right/2*2;x<w/2*2;++x)
+                    brighten(x,(x/2-start_right/2)*4);
+        }
     }
 }
 void melt_down(Surface& out,const Layer& layer) {
@@ -902,7 +1064,7 @@ void melt_down(Surface& out,const Layer& layer) {
     for (int y=top+1;y<=rows;++y)
         std::memcpy(out.rgb.data()+static_cast<std::size_t>(y)*stride,src,stride);
 }
-void scrolling_picture(Surface& out,const Layer& layer) {
+template<class Output> void scrolling_picture(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const auto tick=duration(layer)?layer.count:1U;
@@ -914,7 +1076,7 @@ void scrolling_picture(Surface& out,const Layer& layer) {
     for (int y:{dy-h,dy}) for (int x:{dx-w,dx})
         paint(out,*layer.texture,{0,0,w,h},{x,y,w,h},100,{},false);
 }
-void curtain(Surface& out,const Layer& layer) {
+template<class Output> void curtain(Output& out,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const int type=value(layer,6),delay=value(layer,7);
     const int top=std::clamp(interpolate(layer,0,value(layer,1),type,delay),0,h);
@@ -926,7 +1088,7 @@ void curtain(Surface& out,const Layer& layer) {
     box(out,0,0,w,top,color,100);
     box(out,0,h-bottom,w,bottom,color,100);
 }
-void fusuma(Surface& out,const std::array<Layer,32>& layers,const Layer& layer) {
+template<class Output> void fusuma(Output& out,const std::array<Layer,32>& layers,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height),index=value(layer,2);
     if (!layer.texture || index<0 || static_cast<std::size_t>(index)>=layers.size()) return;
     const auto& back=layers[static_cast<std::size_t>(index)].texture;
@@ -945,7 +1107,7 @@ void fusuma(Surface& out,const std::array<Layer,32>& layers,const Layer& layer) 
     strip(*layer.texture,w-outer,w-outer,outer);
     strip(*back,outer+inner,outer+inner,step*2);
 }
-void character_flash(Surface& out,const Layer& layer) {
+template<class Output> void character_flash(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;
     const auto dst=destination(layer);
@@ -961,11 +1123,17 @@ void character_flash(Surface& out,const Layer& layer) {
     const int key=texel(texture,static_cast<int>(first_x),static_cast<int>(first_y))[3];
     const std::array<Byte,3> color{static_cast<Byte>(value(layer,1)),static_cast<Byte>(value(layer,2)),
                                    static_cast<Byte>(value(layer,3))};
-    picture_pixels(out,texture,layer.source,dst,[&](Byte* pixel,const Byte* sample) {
-        if (sample[3]!=key) std::copy(color.begin(),color.end(),pixel);
-    });
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(90,texture,layer.source,dst);
+        op.color={color[0],color[1],color[2]};
+        op.alpha=key;
+    } else {
+        picture_pixels(out,texture,layer.source,dst,[&](Byte* pixel,const Byte* sample) {
+            if (sample[3]!=key) std::copy(color.begin(),color.end(),pixel);
+        });
+    }
 }
-void target(Surface& out,const Layer& layer) {
+template<class Output> void target(Output& out,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const int line=std::clamp(value(layer,5),1,std::max(w,h));
     const int percent=interpolate(layer,clamp_int(static_cast<std::int64_t>(value(layer,12))*100),
@@ -978,16 +1146,20 @@ void target(Surface& out,const Layer& layer) {
     const int type=p(9);
     for (const Rect rc:std::array<Rect,4>{{{x1,0,line,h},{x2,0,line,h},{0,y1,w,line},{0,y2,w,line}}}) {
         if (type==0 || type==1) { box(out,rc.x,rc.y,rc.width,rc.height,color,type==0?100:p(13));continue; }
-        const auto right=std::min<std::int64_t>(w,static_cast<std::int64_t>(rc.x)+rc.width);
-        const auto bottom=std::min<std::int64_t>(h,static_cast<std::int64_t>(rc.y)+rc.height);
-        for (int y=std::max(0,rc.y);y<bottom;++y) for (int x=std::max(0,rc.x);x<right;++x) {
-            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-            for (std::size_t c=0;c<3;++c)
-                out.rgb[at+c]=static_cast<Byte>(std::clamp(out.rgb[at+c]+std::clamp(color[c],-255,255),0,255));
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            add_rectangle(out,rc,color);
+        } else {
+            const auto right=std::min<std::int64_t>(w,static_cast<std::int64_t>(rc.x)+rc.width);
+            const auto bottom=std::min<std::int64_t>(h,static_cast<std::int64_t>(rc.y)+rc.height);
+            for (int y=std::max(0,rc.y);y<bottom;++y) for (int x=std::max(0,rc.x);x<right;++x) {
+                const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+                for (std::size_t c=0;c<3;++c)
+                    out.rgb[at+c]=static_cast<Byte>(std::clamp(out.rgb[at+c]+std::clamp(color[c],-255,255),0,255));
+            }
         }
     }
 }
-void boss_death(Surface& out,const Layer& layer) {
+template<class Output> void boss_death(Output& out,const Layer& layer) {
     if (!layer.texture || layer.count>=duration(layer)) return;
     const auto& texture=*layer.texture;
     const int h=static_cast<int>(out.height),w=texture.canvas_width;
@@ -1000,11 +1172,23 @@ void boss_death(Surface& out,const Layer& layer) {
     const int left=destination(layer).x;
     auto seed=layer.effect_state->seed^(layer.count*0x9e3779b9U);
     const int rows=std::min(h-first,texture.canvas_height);
+    [[maybe_unused]] auto offsets=effect_rows(out,48,layer.texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.destination={0,first,w,rows};
+        op.add={w,texture.canvas_height,0};
+        op.alpha=std::clamp(percent,0,100)*256/100;
+        op.opacity=value(layer,6);
+    }
     for (int y=0;y<rows;++y) {
         const int shift=jitter?static_cast<int>((random_next(seed)&0x7fffU)%(2U*static_cast<unsigned>(jitter)))-jitter:0;
         const Rect src{0,y,w,1},dst{clamp_int(static_cast<std::int64_t>(left)+shift),first+y,w,1};
-        if (value(layer,6)) translucent_picture(out,texture,src,dst,percent);
-        else normal_picture(out,texture,src,dst,true);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            offsets.pair(static_cast<unsigned>(first+y),std::clamp(dst.x,-w,static_cast<int>(out.width)),y);
+        } else {
+            if (value(layer,6)) translucent_picture(out,texture,src,dst,percent);
+            else normal_picture(out,texture,src,dst,true);
+        }
     }
 }
 void camouflage(Surface& out,const Layer& layer) {
@@ -1092,7 +1276,30 @@ void ellipse_overlay(Surface& out,const Ellipse& outer,const Ellipse* hole,
         } else fill(y,left,right);
     }
 }
-void geometry(Surface& out,const Layer& layer,bool background) {
+void ellipse_overlay(GpuCanvas& out,const Ellipse& outer,const Ellipse* hole,
+                     std::array<int,3> color,int percent,bool additive) {
+    if (outer.rx<1 || outer.ry<1 || (hole && (hole->rx<1 || hole->ry<1))) return;
+    // The PC rasterizer rounds ellipse boundaries in double precision. Send
+    // just the two spans per row and do all color blending on the GPU.
+    const int width=static_cast<int>(out.width);
+    Table spans(2,out.height);
+    for (unsigned y=0;y<out.height;++y) {
+        const auto edges=outer.span(static_cast<int>(y),width);
+        spans.pair(2*y,edges[0],edges[1]);
+        if (hole) {
+            const auto inner=hole->span(static_cast<int>(y),width);
+            spans.pair(2*y+1,inner[0],inner[1]);
+        }
+    }
+    const int strength=std::clamp(percent,0,100);
+    auto& op=out.effect(additive?8:7);
+    for (std::size_t c=0;c<3;++c) op.color[c]=additive?
+        static_cast<int>(std::clamp(static_cast<std::int64_t>(color[c])*percent/100,std::int64_t{-255},std::int64_t{255})):
+        std::clamp(color[c],0,255)*(strength*256/100);
+    op.alpha=(100-strength)*256/100;
+    op.detail_texture=spans.image;
+}
+template<class Output> void geometry(Output& out,const Layer& layer,bool background) {
     const auto p=[&](std::size_t i){return value(layer,i);};
     if (layer.effect==88 || layer.effect==95 || layer.effect==113 || layer.effect==117) {
         // These commands all reduce to a full-screen RGB fill in the original.
@@ -1131,7 +1338,7 @@ void geometry(Surface& out,const Layer& layer,bool background) {
         ellipse_overlay(out,outer,&inner,color,at(30,12,31),layer.effect==116);
     }
 }
-void line(Surface& out,float x0,float y0,float x1,float y1,const std::array<int,3>& color,int percent) {
+template<class Output,class Spans> void line(Output& out,Spans& spans,float x0,float y0,float x1,float y1,const std::array<int,3>& color,int percent) {
     if (percent<=0) return;
     const float dx=x1-x0,dy=y1-y0;
     const float extent=std::max({std::abs(dx),std::abs(dy),1.0F});
@@ -1143,12 +1350,86 @@ void line(Surface& out,float x0,float y0,float x1,float y1,const std::array<int,
         const int x=static_cast<int>(std::clamp(static_cast<double>(x0+dx*fraction+0.5F),-100000.0,100000.0));
         const int y=static_cast<int>(std::clamp(static_cast<double>(y0+dy*fraction+0.5F),-100000.0,100000.0));
         if (x<0 || y<0 || x>=static_cast<int>(out.width) || y>=static_cast<int>(out.height)) continue;
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c)
-            out.rgb[di+c]=static_cast<Byte>((out.rgb[di+c]*(255-a)+std::clamp(color[c],0,255)*a)>>8);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            auto& row=spans.rows[static_cast<unsigned>(y)];
+            if (!row.empty() && row.back()[1]==x) ++row.back()[1];
+            else spans.append(y,x,x+1,0,0);
+        } else {
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c)
+                out.rgb[di+c]=static_cast<Byte>((out.rgb[di+c]*(255-a)+std::clamp(color[c],0,255)*a)>>8);
+        }
     }
 }
-void taclip(Surface& out,const Layer& l) {
+template<class Output> void clip_outline(Output& out,int cx,int cy,int vx,int vy,bool square,int line_size,
+                  const std::array<int,3>& color,int percent) {
+    line_size=std::clamp(line_size,0,static_cast<int>(std::max(out.width,out.height))*2);
+    if (!line_size) return;
+    if (!square) {
+        [[maybe_unused]] auto spans=effect_spans(out);
+        if (std::abs(static_cast<std::int64_t>(vx))>std::abs(static_cast<std::int64_t>(vy))) {
+            const float f=static_cast<float>(vy)/static_cast<float>(vx);
+            const float x0=static_cast<float>(-line_size),x1=static_cast<float>(out.width)+static_cast<float>(line_size);
+            const float y0=(static_cast<float>(cx)+static_cast<float>(line_size))*-f+static_cast<float>(cy);
+            const float y1=f*(static_cast<float>(out.width)+static_cast<float>(line_size)-static_cast<float>(cx))+static_cast<float>(cy);
+            for (int i=0;i<line_size;++i) {
+                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
+                line(out,spans,x0,y0+offset,x1,y1+offset,color,percent);
+            }
+        } else {
+            const float f=static_cast<float>(vx)/static_cast<float>(vy);
+            const float y0=static_cast<float>(-line_size),y1=static_cast<float>(out.height)+static_cast<float>(line_size);
+            const float x0=(static_cast<float>(cy)+static_cast<float>(line_size))*-f+static_cast<float>(cx);
+            const float x1=f*(static_cast<float>(out.height)+static_cast<float>(line_size)-static_cast<float>(cy))+static_cast<float>(cx);
+            for (int i=0;i<line_size;++i) {
+                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
+                line(out,spans,x0+offset,y0,x1+offset,y1,color,percent);
+            }
+        }
+        if constexpr (std::is_same_v<Output,GpuCanvas>)
+            spans.emit(out,135,{},clamp_color(color),std::clamp(percent,0,100)*255/100);
+    } else {
+        const auto x0=std::min<std::int64_t>(cx,static_cast<std::int64_t>(cx)+vx);
+        const auto x1=std::max<std::int64_t>(cx,static_cast<std::int64_t>(cx)+vx);
+        const auto y0=std::min<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
+        const auto y1=std::max<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
+        const int left=clamp_int(x0-line_size/2),top=clamp_int(y0-line_size/2);
+        const int span=clamp_int(x1-x0+line_size);
+        box(out,left,top,span,line_size,color,percent);
+        const int lower=std::max(clamp_int(y1-line_size/2),clamp_int(static_cast<std::int64_t>(top)+line_size));
+        const int lower_height=clamp_int(std::max<std::int64_t>(0,y1-line_size/2+line_size-lower));
+        box(out,left,lower,span,lower_height,color,percent);
+        const int gap=clamp_int(static_cast<std::int64_t>(lower)-top-line_size);
+        if (gap>0) {
+            box(out,left,clamp_int(static_cast<std::int64_t>(top)+line_size),line_size,gap,color,percent);
+            const int right=clamp_int(x1-line_size/2);
+            if (static_cast<std::int64_t>(right)>=static_cast<std::int64_t>(left)+line_size)
+                box(out,right,clamp_int(static_cast<std::int64_t>(top)+line_size),line_size,gap,color,percent);
+        }
+    }
+}
+// Both zoom cuts and character cuts use the same inclusive Y and
+// half-open X bounds. The diagonal boundary is rounded once per scanline.
+std::array<int,2> clip_row(int y,int width,int cx,int cy,int vx,int vy,bool square) {
+    const auto bound=[&](std::int64_t value) {
+        return static_cast<int>(std::clamp(value,std::int64_t{0},std::int64_t{width}));
+    };
+    if (square) {
+        const auto end_x=std::int64_t{cx}+vx,end_y=std::int64_t{cy}+vy+(vy>0?-1:1);
+        if (y<std::min<std::int64_t>(cy,end_y) || y>std::max<std::int64_t>(cy,end_y)) return {};
+        return {bound(std::min<std::int64_t>(cx,end_x)),bound(std::max<std::int64_t>(cx,end_x))};
+    }
+    if (!vy) return {0,(vx>0?y>=cy:y<=cy)?width:0};
+    auto limit=std::int64_t{cx};
+    if (vx) {
+        const float f=static_cast<float>(vx)/static_cast<float>(vy);
+        const double raw=static_cast<double>(static_cast<float>(static_cast<std::int64_t>(y)-cy)*f+(vy>=0?-1.0F:0.0F)+0.5F);
+        limit+=static_cast<int>(std::clamp(raw,-1.0e9,1.0e9));
+    }
+    if (vy<0) return {bound(limit),width};
+    return {0,bound(limit+1)};
+}
+template<class Output> void taclip(Output& out,const Layer& l) {
     if (!l.texture || !l.texture->has_mask) return;
     const auto p=[&](std::size_t i){return value(l,i);};
     const int v=interpolate(l,0,10000,p(33),p(34));
@@ -1169,30 +1450,31 @@ void taclip(Surface& out,const Layer& l) {
     const auto& texture=*l.texture;
     const auto right=std::min<std::int64_t>(out.width,static_cast<std::int64_t>(dst.x)+texture.canvas_width);
     const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(dst.y)+texture.canvas_height);
-    const std::int64_t square_x2=static_cast<std::int64_t>(cx)+vx;
-    const std::int64_t square_y2=static_cast<std::int64_t>(cy)+vy+(vy>0?-1:1);
-    for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
-        bool visible;
-        if (square) {
-            visible=x>=std::min<std::int64_t>(cx,square_x2) && x<std::max<std::int64_t>(cx,square_x2) &&
-                    y>=std::min<std::int64_t>(cy,square_y2) && y<=std::max<std::int64_t>(cy,square_y2);
-        } else if (!vy) visible=vx>0?y>=cy:y<=cy;
-        else if (!vx) visible=vy<0?x>=cx:x<=cx;
-        else {
-            const float f=static_cast<float>(vx)/static_cast<float>(vy);
-            const double raw=static_cast<double>(static_cast<float>(static_cast<std::int64_t>(y)-cy)*f+(vy>=0?-1.0F:0.0F)+0.5F);
-            const auto limit=static_cast<std::int64_t>(cx)+static_cast<int>(std::clamp(raw,-1.0e9,1.0e9));
-            visible=vy<0?x>=limit:x<=limit;
-        }
-        if (!visible) continue;
-        const auto src=texel(texture,clamp_int(static_cast<std::int64_t>(x)-dst.x),clamp_int(static_cast<std::int64_t>(y)-dst.y));
-        if (!src[3]) continue;
-        const int alpha=((src[3]+1)*alpha256)>>8;
-        const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c) {
-            const int flash=static_cast<int>(std::clamp((255-static_cast<std::int64_t>(fade))*p(13+c)/255,std::int64_t{0},std::int64_t{255}));
-            const int col=p(10)?std::min(255,((src[c]*fade)>>8)+flash):src[c];
-            out.rgb[di+c]=static_cast<Byte>((col*alpha+out.rgb[di+c]*(256-alpha))>>8);
+    [[maybe_unused]] auto rows=effect_rows(out,136,l.texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        if (!gpu_rect(dst)) {out.ok=false;return;}
+        op.destination=dst;
+        op.alpha=alpha256;
+        op.add[0]=p(10)?fade:256;
+        if (p(10)) for (std::size_t c=0;c<3;++c)
+            op.color[c]=static_cast<int>(std::clamp((255-static_cast<std::int64_t>(fade))*p(13+c)/255,std::int64_t{0},std::int64_t{255}));
+    }
+    for (int y=std::max(0,dst.y);y<bottom;++y) {
+        auto [first,last]=clip_row(y,static_cast<int>(out.width),cx,cy,vx,vy,square);
+        first=std::max(first,dst.x);last=std::min(last,clamp_int(right));
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            if (last>first) rows.pair(static_cast<unsigned>(y),first,last);
+        } else for (int x=first;x<last;++x) {
+            const auto src=texel(texture,clamp_int(static_cast<std::int64_t>(x)-dst.x),clamp_int(static_cast<std::int64_t>(y)-dst.y));
+            if (!src[3]) continue;
+            const int alpha=((src[3]+1)*alpha256)>>8;
+            const auto di=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) {
+                const int flash=static_cast<int>(std::clamp((255-static_cast<std::int64_t>(fade))*p(13+c)/255,std::int64_t{0},std::int64_t{255}));
+                const int col=p(10)?std::min(255,((src[c]*fade)>>8)+flash):src[c];
+                out.rgb[di+c]=static_cast<Byte>((col*alpha+out.rgb[di+c]*(256-alpha))>>8);
+            }
         }
     }
     const int line_size=std::clamp(p(16),0,static_cast<int>(std::max(out.width,out.height))*2);
@@ -1200,44 +1482,7 @@ void taclip(Surface& out,const Layer& l) {
     const int line_percent=interpolate(l,p(21),p(17),p(22),p(23));
     std::array<int,3> color{};
     for (std::size_t c=0;c<3;++c) color[c]=interpolate(l,p(24+c),p(18+c),p(27),p(28));
-    if (!square) {
-        if (std::abs(static_cast<std::int64_t>(vx))>std::abs(static_cast<std::int64_t>(vy))) {
-            const float f=static_cast<float>(vy)/static_cast<float>(vx);
-            const float x0=static_cast<float>(-line_size),x1=static_cast<float>(out.width)+static_cast<float>(line_size);
-            const float y0=(static_cast<float>(cx)+static_cast<float>(line_size))*-f+static_cast<float>(cy);
-            const float y1=f*(static_cast<float>(out.width)+static_cast<float>(line_size)-static_cast<float>(cx))+static_cast<float>(cy);
-            for (int i=0;i<line_size;++i) {
-                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
-                line(out,x0,y0+offset,x1,y1+offset,color,line_percent);
-            }
-        } else {
-            const float f=static_cast<float>(vx)/static_cast<float>(vy);
-            const float y0=static_cast<float>(-line_size),y1=static_cast<float>(out.height)+static_cast<float>(line_size);
-            const float x0=(static_cast<float>(cy)+static_cast<float>(line_size))*-f+static_cast<float>(cx);
-            const float x1=f*(static_cast<float>(out.height)+static_cast<float>(line_size)-static_cast<float>(cy))+static_cast<float>(cx);
-            for (int i=0;i<line_size;++i) {
-                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
-                line(out,x0+offset,y0,x1+offset,y1,color,line_percent);
-            }
-        }
-    } else {
-        const auto x0=std::min<std::int64_t>(cx,square_x2),x1=std::max<std::int64_t>(cx,square_x2);
-        const auto y0=std::min<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
-        const auto y1=std::max<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
-        const int left=clamp_int(x0-line_size/2),top=clamp_int(y0-line_size/2);
-        const int width=clamp_int(x1-x0+line_size);
-        box(out,left,top,width,line_size,color,line_percent);
-        const int lower=std::max(clamp_int(y1-line_size/2),clamp_int(static_cast<std::int64_t>(top)+line_size));
-        const int lower_height=clamp_int(std::max<std::int64_t>(0,y1-line_size/2+line_size-lower));
-        box(out,left,lower,width,lower_height,color,line_percent);
-        const int gap=clamp_int(static_cast<std::int64_t>(lower)-top-line_size);
-        if (gap>0) {
-            box(out,left,clamp_int(static_cast<std::int64_t>(top)+line_size),line_size,gap,color,line_percent);
-            const int r=clamp_int(x1-line_size/2);
-            if (static_cast<std::int64_t>(r)>=static_cast<std::int64_t>(left)+line_size)
-                box(out,r,clamp_int(static_cast<std::int64_t>(top)+line_size),line_size,gap,color,line_percent);
-        }
-    }
+    clip_outline(out,cx,cy,vx,vy,square,line_size,color,line_percent);
 }
 void blur_screen_picture(Surface& out,const Layer& l,int kx,int ky) {
     if (!l.texture) return;
@@ -1415,7 +1660,7 @@ void lamp_tick(Layer& layer) {
     }
     lamp_visibility(layer);
 }
-void old_lamp(Surface& out,const Layer& layer) {
+template<class Output> void old_lamp(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.effect_state->lamp_visible) return;
     const auto& t=*layer.texture;const auto dst=destination(layer);
     normal_picture(out,t,{0,0,t.canvas_width,t.canvas_height},{dst.x,dst.y,t.canvas_width,t.canvas_height},true);
@@ -1455,12 +1700,12 @@ void scratch_tick(Layer& layer) {
         }
     }
 }
-void old_film(Surface& out,const Layer& layer) {
+template<class Output> void old_film(Output& out,const Layer& layer) {
     const std::array<int,3> color{value(layer,7),value(layer,8),value(layer,9)};
     for (const auto& scratch:layer.effect_state->scratches) if (scratch.visible)
         box(out,clamp_int(scratch.x/256),value(layer,2),value(layer,6),value(layer,4),color,scratch.percent);
 }
-void raster(Surface& out,const Layer& layer) {
+template<class Output> void raster(Output& out,const Layer& layer) {
     const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
     if (width<2) return;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -1470,25 +1715,30 @@ void raster(Surface& out,const Layer& layer) {
     const bool increasing=p(2)>p(1);
     const auto count=increasing?static_cast<std::int64_t>(effects::duration(layer))-layer.count:layer.count;
     const int sign=increasing?-1:1;
+    [[maybe_unused]] auto rows=effect_rows(out,23,{});
     for (int y=0;y<height;++y) {
         const double theta=static_cast<double>(static_cast<std::int64_t>(y)*sign+count*10)*(3.14159*2/height*3);
         const double raw=std::cos(theta)*(amplitude/100.0)+0.5;
         int d=static_cast<int>(std::clamp(raw,static_cast<double>(-width),static_cast<double>(width)));
         if (d<=-width) d=1-width;
         if (d>=width-1) d=width-2;
-        const auto row=static_cast<std::size_t>(y)*out.width*3;
-        if (d>0) {
-            for (int x=width-1;x>=d;--x) for (int c=0;c<3;++c)
-                out.rgb[row+static_cast<std::size_t>(x*3+c)]=out.rgb[row+static_cast<std::size_t>((x-d)*3+c)];
-            std::fill_n(out.rgb.data()+row,static_cast<std::size_t>(d)*3,Byte{0});
-        } else if (d<0) {
-            for (int x=0;x<width+d;++x) for (int c=0;c<3;++c)
-                out.rgb[row+static_cast<std::size_t>(x*3+c)]=out.rgb[row+static_cast<std::size_t>((x-d)*3+c)];
-            std::fill_n(out.rgb.data()+row+static_cast<std::size_t>(width+d)*3,static_cast<std::size_t>(-d)*3,Byte{0});
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            rows.pair(static_cast<unsigned>(y),d,0);
+        } else {
+            const auto row=static_cast<std::size_t>(y)*out.width*3;
+            if (d>0) {
+                for (int x=width-1;x>=d;--x) for (int c=0;c<3;++c)
+                    out.rgb[row+static_cast<std::size_t>(x*3+c)]=out.rgb[row+static_cast<std::size_t>((x-d)*3+c)];
+                std::fill_n(out.rgb.data()+row,static_cast<std::size_t>(d)*3,Byte{0});
+            } else if (d<0) {
+                for (int x=0;x<width+d;++x) for (int c=0;c<3;++c)
+                    out.rgb[row+static_cast<std::size_t>(x*3+c)]=out.rgb[row+static_cast<std::size_t>((x-d)*3+c)];
+                std::fill_n(out.rgb.data()+row+static_cast<std::size_t>(width+d)*3,static_cast<std::size_t>(-d)*3,Byte{0});
+            }
         }
     }
 }
-void character_raster(Surface& out,const Layer& layer) {
+template<class Output> void character_raster(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     const auto& texture=*layer.texture;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -1500,21 +1750,33 @@ void character_raster(Surface& out,const Layer& layer) {
     const double phase=static_cast<double>(layer.count)*p(2);
     const double frequency=3.14159*6.0*p(3)*0.01/height;
     const auto bottom=std::min<std::int64_t>(height,static_cast<std::int64_t>(dst.y)+texture.canvas_height);
+    [[maybe_unused]] auto rows=effect_rows(out,107,layer.texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.alpha=alpha;
+        op.destination={0,std::max(0,dst.y),texture.canvas_width,clamp_int(bottom)};
+    }
     for (int y=std::max(0,dst.y);y<bottom;++y) {
         const int row=y-dst.y;
         const int shift=static_cast<int>(std::clamp(std::cos((row+phase)*frequency)*swing+0.5,
             static_cast<double>(1-width),static_cast<double>(std::max(0,width-2))));
         const int x=clamp_int(static_cast<std::int64_t>(dst.x)+shift);
-        const int w=texture.canvas_width;
-        picture_pixels(out,texture,{0,row,w,1},{x,y,w,1},[&](Byte* pixel,const Byte* sample) {
-            const int weight=(sample[3]*alpha)>>8;
-            if (!weight) return;
-            for (std::size_t c=0;c<3;++c)
-                pixel[c]=static_cast<Byte>(weight==255?sample[c]:(sample[c]*weight+pixel[c]*(256-weight))>>8);
-        });
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            if (gpu_coord(x) && gpu_coord(row)) rows.pair(static_cast<unsigned>(y),x,row);
+            else if (x>=width || std::int64_t{x}+texture.canvas_width<=0) rows.pair(static_cast<unsigned>(y),width,0);
+            else if (x<width && std::int64_t{x}+texture.canvas_width>0) {out.ok=false;return;}
+        } else {
+            const int w=texture.canvas_width;
+            picture_pixels(out,texture,{0,row,w,1},{x,y,w,1},[&](Byte* pixel,const Byte* sample) {
+                const int weight=(sample[3]*alpha)>>8;
+                if (!weight) return;
+                for (std::size_t c=0;c<3;++c)
+                    pixel[c]=static_cast<Byte>(weight==255?sample[c]:(sample[c]*weight+pixel[c]*(256-weight))>>8);
+            });
+        }
     }
 }
-void movie_warp(Surface& out,const Layer& layer) {
+template<class Output> void movie_warp(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     const auto& texture=*layer.texture;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -1538,6 +1800,16 @@ void movie_warp(Surface& out,const Layer& layer) {
         }
         return table;
     }();
+    [[maybe_unused]] std::optional<Table> uv;
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        if (out.width*out.height>8388608 || texture.canvas_width>32767 || texture.canvas_height>32767) {
+            out.ok=false;return;
+        }
+        uv.emplace(out.width,out.height);
+        auto& op=out.image(105,texture,{},{});
+        op.alpha=opacity;
+        op.detail_texture=uv->image;
+    }
     for (unsigned y=0;y<out.height;++y) for (unsigned x=0;x<out.width;++x) {
         const double dx=static_cast<double>(x)-p(1),dy=static_cast<double>(y)-p(2);
         const double distance=std::sqrt(dx*dx+dy*dy),scaled_distance=distance*zoom;
@@ -1551,15 +1823,19 @@ void movie_warp(Surface& out,const Layer& layer) {
         const auto sx=center_x+static_cast<std::int64_t>((nx*turn[0]-ny*sine)*magnitude+0.5);
         const auto sy=center_y+static_cast<std::int64_t>((ny*turn[0]+nx*sine)*magnitude+0.5);
         if (sx<0 || sy<0 || sx>=texture.canvas_width || sy>=texture.canvas_height) continue;
-        const auto source=texel(texture,static_cast<int>(sx),static_cast<int>(sy));
-        const int weight=source[3]*opacity/100;
-        if (!weight) continue;
-        const auto at=(static_cast<std::size_t>(y)*out.width+x)*3;
-        for (std::size_t c=0;c<3;++c)
-            out.rgb[at+c]=static_cast<Byte>(weight==255?source[c]:(source[c]*weight+out.rgb[at+c]*(256-weight))>>8);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            uv->pair(static_cast<std::size_t>(y)*out.width+x,static_cast<int>(sx),static_cast<int>(sy)+1);
+        } else {
+            const auto source=texel(texture,static_cast<int>(sx),static_cast<int>(sy));
+            const int weight=source[3]*opacity/100;
+            if (!weight) continue;
+            const auto at=(static_cast<std::size_t>(y)*out.width+x)*3;
+            for (std::size_t c=0;c<3;++c)
+                out.rgb[at+c]=static_cast<Byte>(weight==255?source[c]:(source[c]*weight+out.rgb[at+c]*(256-weight))>>8);
+        }
     }
 }
-void slash_blur(Surface& out,const Layer& layer) {
+template<class Output> void slash_blur(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;
     const auto dst=destination(layer);
@@ -1581,7 +1857,10 @@ void slash_blur(Surface& out,const Layer& layer) {
     const int begin=type%2?0:travel,end=type%2?axis-travel-span:axis-span;
     const int reciprocal=std::min(32767,65536/span);
     const int x0=static_cast<int>(origin_x),y0=static_cast<int>(origin_y);
-    for (int lane=0;lane<lanes;++lane) {
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(76,texture,{x0,y0,begin,end},{});
+        op.color={span,reciprocal,vertical?1:0};
+    } else for (int lane=0;lane<lanes;++lane) {
         const auto sample=[&](int position) {
             return vertical?texel(texture,x0+lane,y0+position):texel(texture,x0+position,y0+lane);
         };
@@ -1604,14 +1883,15 @@ void slash_blur(Surface& out,const Layer& layer) {
         }
     }
 }
-void kagerou(Surface& out,const Layer& layer) {
+template<class Output> void kagerou(Output& out,const Layer& layer) {
     const auto p=[&](std::size_t i){return value(layer,i);};
     const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
     const int start=std::clamp(p(1),0,height-1),length=std::clamp(p(2),1,height-start);
     const double total=p(3)>0 && layer.count<static_cast<unsigned>(p(3))?
         static_cast<double>(layer.count)/p(3):1.0;
     const double mh=p(4)/100.0,mw=p(5)/100.0,ms=p(6)/100.0;
-    const auto row=static_cast<std::size_t>(width)*3;
+    [[maybe_unused]] const auto row=static_cast<std::size_t>(width)*3;
+    [[maybe_unused]] auto rows=effect_rows(out,22,{});
     for (int y=start;y<start+length;++y) {
         const double scale=3.14159*2/height;
         const double a=(y*(p(8)*mw)+p(9)*ms*layer.count)*scale;
@@ -1619,25 +1899,31 @@ void kagerou(Surface& out,const Layer& layer) {
         const double c=(y*(p(14)*mw)-p(15)*ms*layer.count)*scale;
         const double offset=total*(std::cos(a)*p(7)*mh+std::cos(b)*p(10)*mh+std::cos(c)*p(13)*mh)+0.5;
         const int d=static_cast<int>(std::clamp(offset,static_cast<double>(1-width),static_cast<double>(width-1)));
-        const auto base=static_cast<std::size_t>(y)*row;
-        if (d>=0) {
-            for (int x=0;x<width-d;++x) for (std::size_t channel=0;channel<3;++channel) {
-                const auto to=base+static_cast<std::size_t>(x)*3+channel;
-                const auto from=base+static_cast<std::size_t>(x+d)*3+channel;
-                out.rgb[to]=static_cast<Byte>(((out.rgb[to]*160)>>8)+((out.rgb[from]*96)>>8));
-            }
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            rows.pair(static_cast<unsigned>(y),d,1);
         } else {
-            for (int x=width-1;x>=-d;--x) for (std::size_t channel=0;channel<3;++channel) {
-                const auto to=base+static_cast<std::size_t>(x)*3+channel;
-                const auto from=base+static_cast<std::size_t>(x+d)*3+channel;
-                out.rgb[to]=static_cast<Byte>(((out.rgb[to]*160)>>8)+((out.rgb[from]*96)>>8));
+            const auto base=static_cast<std::size_t>(y)*row;
+            if (d>=0) {
+                for (int x=0;x<width-d;++x) for (std::size_t channel=0;channel<3;++channel) {
+                    const auto to=base+static_cast<std::size_t>(x)*3+channel;
+                    const auto from=base+static_cast<std::size_t>(x+d)*3+channel;
+                    out.rgb[to]=static_cast<Byte>(((out.rgb[to]*160)>>8)+((out.rgb[from]*96)>>8));
+                }
+            } else {
+                for (int x=width-1;x>=-d;--x) for (std::size_t channel=0;channel<3;++channel) {
+                    const auto to=base+static_cast<std::size_t>(x)*3+channel;
+                    const auto from=base+static_cast<std::size_t>(x+d)*3+channel;
+                    out.rgb[to]=static_cast<Byte>(((out.rgb[to]*160)>>8)+((out.rgb[from]*96)>>8));
+                }
             }
         }
     }
 }
-void water(Surface& out,const Layer& layer) {
+template<class Output> void water(Output& out,const Layer& layer) {
     const int width=static_cast<int>(out.width),height=static_cast<int>(out.height),start=value(layer,1);
     const int count=layer.effect_state->water_count,depth=std::max(1,height-start);
+    [[maybe_unused]] auto rows=effect_rows(out,24,{});
+    if constexpr (std::is_same_v<Output,GpuCanvas>) out.ops.back().destination.y=start;
     for (int y=start;y<height;++y) {
         const int k=y-start,remaining=depth-k;
         const double theta=static_cast<double>(-static_cast<std::int64_t>(count)*3+
@@ -1645,11 +1931,15 @@ void water(Surface& out,const Layer& layer) {
         int source=static_cast<int>(std::cos(theta)*8*(k+depth)/(depth*2)+0.5)+start-k-10;
         if (source>=start) source=start-1;
         source=std::max(0,source);
-        const auto src=static_cast<std::size_t>(source)*out.width*3,dst=static_cast<std::size_t>(y)*out.width*3;
-        if (src!=dst) std::copy_n(out.rgb.data()+src,static_cast<std::size_t>(width)*3,out.rgb.data()+dst);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            rows.pair(static_cast<unsigned>(y),source,0);
+        } else {
+            const auto src=static_cast<std::size_t>(source)*out.width*3,dst=static_cast<std::size_t>(y)*out.width*3;
+            if (src!=dst) std::copy_n(out.rgb.data()+src,static_cast<std::size_t>(width)*3,out.rgb.data()+dst);
+        }
     }
 }
-void zantetsu(Surface& out,const Layer& layer) {
+template<class Output> void zantetsu(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask || out.width<3 || out.height<3) return;
     const auto& t=*layer.texture;const auto p=[&](std::size_t i){return value(layer,i);};
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
@@ -1666,6 +1956,13 @@ void zantetsu(Surface& out,const Layer& layer) {
         const int ox=offset(vx,sign),oy=offset(vy,sign);
         const auto left=static_cast<std::int64_t>(dst.x)+ox,top=static_cast<std::int64_t>(dst.y)+oy;
         const auto right=std::min<std::int64_t>(w,left+t.canvas_width),bottom=std::min<std::int64_t>(h,top+t.canvas_height);
+        [[maybe_unused]] auto offsets=effect_rows(out,86,layer.texture);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            auto& op=out.ops.back();
+            op.opacity=side;
+            op.alpha=alpha;
+            op.destination.x=std::clamp(clamp_int(left),-t.canvas_width,w);
+        }
         for (auto y=std::max<std::int64_t>(0,top);y<bottom;++y) {
             const auto sy=y-top;
             if (sy>=h) continue;
@@ -1674,15 +1971,19 @@ void zantetsu(Surface& out,const Layer& layer) {
             else if (angle==90) cut=sy<cy?w:0;
             else cut=std::clamp(clamp_int(static_cast<std::int64_t>(cx)+
                 static_cast<int>(std::clamp(vx/vy*static_cast<double>(sy-cy)+0.5,-1.0e9,1.0e9))),0,w);
-            for (auto x=std::max<std::int64_t>(0,left);x<right;++x) {
-                const auto sx=x-left;
-                if (side==0?sx>=cut:sx<cut) continue;
-                const auto src=texel(t,clamp_int(sx),clamp_int(sy));
-                if (!src[3]) continue;
-                const int a=alpha==256?src[3]:(src[3]*alpha)>>8;
-                const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
-                for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(
-                    a==255?src[c]:((src[c]*a)>>8)+((out.rgb[at+c]*(256-a))>>8));
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                offsets.pair(static_cast<unsigned>(y),cut,static_cast<int>(sy)+1);
+            } else {
+                for (auto x=std::max<std::int64_t>(0,left);x<right;++x) {
+                    const auto sx=x-left;
+                    if (side==0?sx>=cut:sx<cut) continue;
+                    const auto src=texel(t,clamp_int(sx),clamp_int(sy));
+                    if (!src[3]) continue;
+                    const int a=alpha==256?src[3]:(src[3]*alpha)>>8;
+                    const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
+                    for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(
+                        a==255?src[c]:((src[c]*a)>>8)+((out.rgb[at+c]*(256-a))>>8));
+                }
             }
         }
     }
@@ -1789,13 +2090,14 @@ void shards_init(Layer& layer,int width,int height,const FragmentMesh* mesh) {
         shards.push_back(std::move(shard));
     }
 }
-void shards(Surface& out,const Layer& layer) {
+template<class Output> void shards(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;const auto p=[&](std::size_t i){return value(layer,i);};
     const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
     const int time=interpolate(layer,0,static_cast<int>(duration(layer)),p(7),p(8));
     const int alpha=std::clamp(interpolate(layer,clamp_int(static_cast<std::int64_t>(p(10))*256),
         clamp_int(static_cast<std::int64_t>(p(9))*256),p(11),p(12))/100,0,256);
+    [[maybe_unused]] auto spans=effect_spans(out);
     for (const auto& shard:layer.effect_state->shards) {
         const int early=std::min(time,p(5));
         const double early_time=static_cast<double>(static_cast<std::int64_t>(early)*p(6))*0.001F;
@@ -1832,7 +2134,10 @@ void shards(Surface& out,const Layer& layer) {
             if (y>=0 && sy>=0 && sy<texture.canvas_height && end>start) {
                 const auto from=std::max<std::int64_t>(0,static_cast<std::int64_t>(start)+ox);
                 const auto to=std::min<std::int64_t>(width-1,static_cast<std::int64_t>(end)+ox);
-                for (auto x=from;x<=to;++x) {
+                if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                    spans.append(y,std::max<std::int64_t>(from,ox),
+                        std::min<std::int64_t>(to+1,std::int64_t{ox}+texture.canvas_width),ox,clamp_int(sy));
+                } else for (auto x=from;x<=to;++x) {
                     const auto sx=x-ox;
                     if (sx<0 || sx>=texture.canvas_width) continue;
                     const auto src=texel(texture,clamp_int(sx),clamp_int(sy));
@@ -1855,8 +2160,9 @@ void shards(Surface& out,const Layer& layer) {
             }
         }
     }
+    if constexpr (std::is_same_v<Output,GpuCanvas>) spans.emit(out,81,layer.texture,{},alpha);
 }
-void perspective(Surface& out,const Layer& layer) {
+template<class Output> void perspective(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& t=*layer.texture;const auto p=[&](std::size_t i){return value(layer,i);};
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
@@ -1882,6 +2188,12 @@ void perspective(Surface& out,const Layer& layer) {
     const auto addy=-static_cast<std::int64_t>(dst.y);
     double yy=0.0;
     const bool masked=p(5)==2 && t.has_mask;
+    [[maybe_unused]] auto coords=effect_rows(out,67,layer.texture,3);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.alpha=masked?1:0;
+        op.destination.width=t.canvas_width;
+    }
     for (int i=0;i<rows;++i) {
         const double angle=th1+(th2-th1)*i/rows;
         const double dot=height/std::cos(angle)*scale;
@@ -1889,13 +2201,23 @@ void perspective(Surface& out,const Layer& layer) {
         const auto sy=static_cast<std::int64_t>(yy+0.5)+addy;
         const auto step=static_cast<std::int64_t>(std::clamp(dot*65536.0,0.0,1.0e12));
         std::int64_t xfixed=addx*65536-step*(w/2);
-        if (sy>=0 && sy<t.canvas_height) for (int x=0;x<w;++x,xfixed+=step) {
-            const auto sx=xfixed>>16;
-            if (sx<0 || sx>=t.canvas_width) continue;
-            const auto src=texel(t,clamp_int(sx),clamp_int(sy));
-            const auto at=(static_cast<std::size_t>(top+i)*out.width+static_cast<unsigned>(x))*3;
-            for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(masked?
-                (src[c]*src[3]+out.rgb[at+c]*(255-src[3]))>>8:src[c]);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            if (sy>=0 && sy<t.canvas_height) {
+                if (std::abs(xfixed)+step*w>INT32_MAX) {out.ok=false;return;}
+                const auto at=static_cast<unsigned>(top+i)*3;
+                coords.word(at,static_cast<std::uint32_t>(xfixed));
+                coords.word(at+1,static_cast<std::uint32_t>(step));
+                coords.pair(at+2,static_cast<int>(sy),1);
+            }
+        } else {
+            if (sy>=0 && sy<t.canvas_height) for (int x=0;x<w;++x,xfixed+=step) {
+                const auto sx=xfixed>>16;
+                if (sx<0 || sx>=t.canvas_width) continue;
+                const auto src=texel(t,clamp_int(sx),clamp_int(sy));
+                const auto at=(static_cast<std::size_t>(top+i)*out.width+static_cast<unsigned>(x))*3;
+                for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(masked?
+                    (src[c]*src[3]+out.rgb[at+c]*(255-src[3]))>>8:src[c]);
+            }
         }
         yy+=dot;
     }
@@ -1994,7 +2316,7 @@ void moving_mask_wipe(Surface& out,const std::array<Layer,32>& layers,unsigned s
             out.rgb[at+c]=static_cast<Byte>(((a[c]*(128-weight))>>7)+((b[c]*weight)>>7));
     }
 }
-void dual_mask(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void dual_mask(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& layer=layers[slot];
     const auto p=[&](std::size_t i){return value(layer,i);};
     const bool dappled=layer.effect==78;
@@ -2023,26 +2345,35 @@ void dual_mask(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
     } else if (fade) {
         for (std::size_t c=0;c<3;++c) tint[c]=(255-strength)*std::clamp(p(9+c),0,255)/255;
     }
-    for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
-        const auto source=texel(*layer.texture,x-first.x,y-first.y);
-        const auto matte=texel(*mask.texture,x-second.x,y-second.y);
-        if (!source[3] || !matte[3]) continue;
-        const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        if (dappled) {
-            const int a=source[3]==255?256:source[3],b=matte[3]==255?256:matte[3];
-            const int alpha=a*b>>8;
-            for (std::size_t c=0;c<3;++c)
-                out.rgb[at+c]=static_cast<Byte>(std::clamp(out.rgb[at+c]+tint[c]*alpha/256,0,255));
-            continue;
-        }
-        const int alpha=(((matte[3]+1)*source[3])>>8)*opacity>>8;
-        for (std::size_t c=0;c<3;++c) {
-            const int pixel=((source[c]*strength)>>8)+tint[c];
-            out.rgb[at+c]=static_cast<Byte>((pixel*alpha+out.rgb[at+c]*(256-alpha))>>8);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(layer.effect,*layer.texture,first,second);
+        op.detail_texture=mask.texture;
+        op.opacity=opacity;
+        op.alpha=strength;
+        op.color=tint;
+        if (!gpu_rect(mask.texture->content)) out.ok=false;
+    } else {
+        for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
+            const auto source=texel(*layer.texture,x-first.x,y-first.y);
+            const auto matte=texel(*mask.texture,x-second.x,y-second.y);
+            if (!source[3] || !matte[3]) continue;
+            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            if (dappled) {
+                const int a=source[3]==255?256:source[3],b=matte[3]==255?256:matte[3];
+                const int alpha=a*b>>8;
+                for (std::size_t c=0;c<3;++c)
+                    out.rgb[at+c]=static_cast<Byte>(std::clamp(out.rgb[at+c]+tint[c]*alpha/256,0,255));
+                continue;
+            }
+            const int alpha=(((matte[3]+1)*source[3])>>8)*opacity>>8;
+            for (std::size_t c=0;c<3;++c) {
+                const int pixel=((source[c]*strength)>>8)+tint[c];
+                out.rgb[at+c]=static_cast<Byte>((pixel*alpha+out.rgb[at+c]*(256-alpha))>>8);
+            }
         }
     }
 }
-void ripple(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const Surface& saved) {
+template<class Output,class Saved> void ripple(Output& out,const std::array<Layer,32>& layers,unsigned slot,const Saved& saved) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     if (w<32 || h<32) return;
     const auto& layer=layers[slot];
@@ -2052,7 +2383,11 @@ void ripple(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const 
     const auto* first=p(15)?nullptr:layer.texture.get();
     const auto* last=next==-1?first:p(16)?nullptr:after.texture.get();
     const bool first_saved=p(15)!=0,last_saved=next==-1?first_saved:p(16)!=0;
-    const bool valid_saved=saved.width==out.width && saved.height==out.height && saved.rgb.size()==out.rgb.size();
+    const bool valid_saved=[&]() {
+        if constexpr (std::is_same_v<Output,GpuCanvas>)
+            return saved && saved->canvas_width==w && saved->canvas_height==h;
+        else return saved.width==out.width && saved.height==out.height && saved.rgb.size()==out.rgb.size();
+    }();
     if ((first_saved?!valid_saved:!first) || (last_saved?!valid_saved:!last)) return;
     const auto start=destination(layer),end=next==-1?start:destination(after);
     const int length=std::max(1,static_cast<int>(duration(layer)));
@@ -2079,37 +2414,52 @@ void ripple(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const 
         const int wrapped=static_cast<int>((sample*256)&65535);
         amplitudes[static_cast<std::size_t>(i)]=wrapped>=32768?wrapped-65536:wrapped;
     }
-    const auto sample=[&](const Texture* texture,std::int64_t x,std::int64_t y) {
-        if (texture) {
-            if (x<0 || y<0 || x>=texture->canvas_width || y>=texture->canvas_height) return std::array<int,4>{};
-            return texel(*texture,static_cast<int>(x),static_cast<int>(y));
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        // The radial envelope is one value per distance, shared by every
+        // fragment. Coordinates stay small enough for squared distances.
+        auto& op=out.effect(69);
+        op.texture=first_saved?saved:layer.texture;
+        op.detail_texture=last_saved?saved:next==-1?layer.texture:after.texture;
+        op.content=op.texture->content;
+        op.source={start.x,start.y,end.x,end.y};
+        op.color={p(2),p(3),max_distance};
+        op.add={first_weight,last_weight,0};
+        op.wipe_data=std::move(amplitudes);
+        if (!gpu_rect(op.source) || !gpu_rect(op.content) || !gpu_rect(op.detail_texture->content) ||
+            p(2)<-8192 || p(2)>16384 || p(3)<-8192 || p(3)>16384) out.ok=false;
+    } else {
+        const auto sample=[&](const Texture* texture,std::int64_t x,std::int64_t y) {
+            if (texture) {
+                if (x<0 || y<0 || x>=texture->canvas_width || y>=texture->canvas_height) return std::array<int,4>{};
+                return texel(*texture,static_cast<int>(x),static_cast<int>(y));
+            }
+            if (x<0 || y<0 || x>=w || y>=h) return std::array<int,4>{};
+            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
+            return std::array<int,4>{saved.rgb[at],saved.rgb[at+1],saved.rgb[at+2],0};
+        };
+        for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
+            const double dx=static_cast<double>(x)-p(2),dy=static_cast<double>(y)-p(3);
+            const double distance=std::max(1.0,std::sqrt(dx*dx+dy*dy));
+            const auto bucket=static_cast<std::size_t>(std::min(distance+0.5,static_cast<double>(max_distance)));
+            const int strength_at=amplitudes[bucket];
+            int tx=x,ty=y;
+            if (strength_at) {
+                // The third and fourth vector lanes share the second lane's X numerator.
+                const int lane=x%4;
+                const double normal_x=dx-(lane>1?lane-1:0);
+                const int nx=static_cast<int>(normal_x*256/distance+0.5),ny=static_cast<int>(dy*256/distance+0.5);
+                tx+=static_cast<int>(std::floor(nx*strength_at/65536.0));
+                ty+=static_cast<int>(std::floor(ny*strength_at/65536.0));
+            }
+            const auto a=sample(first,static_cast<std::int64_t>(tx)-start.x,static_cast<std::int64_t>(ty)-start.y);
+            const auto b=sample(last,static_cast<std::int64_t>(tx)-end.x,static_cast<std::int64_t>(ty)-end.y);
+            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c)
+                out.rgb[at+c]=static_cast<Byte>((a[c]*first_weight+b[c]*last_weight)>>8);
         }
-        if (x<0 || y<0 || x>=w || y>=h) return std::array<int,4>{};
-        const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
-        return std::array<int,4>{saved.rgb[at],saved.rgb[at+1],saved.rgb[at+2],0};
-    };
-    for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
-        const double dx=static_cast<double>(x)-p(2),dy=static_cast<double>(y)-p(3);
-        const double distance=std::max(1.0,std::sqrt(dx*dx+dy*dy));
-        const auto bucket=static_cast<std::size_t>(std::min(distance+0.5,static_cast<double>(max_distance)));
-        const int strength_at=amplitudes[bucket];
-        int tx=x,ty=y;
-        if (strength_at) {
-            // The third and fourth vector lanes share the second lane's X numerator.
-            const int lane=x%4;
-            const double normal_x=dx-(lane>1?lane-1:0);
-            const int nx=static_cast<int>(normal_x*256/distance+0.5),ny=static_cast<int>(dy*256/distance+0.5);
-            tx+=static_cast<int>(std::floor(nx*strength_at/65536.0));
-            ty+=static_cast<int>(std::floor(ny*strength_at/65536.0));
-        }
-        const auto a=sample(first,static_cast<std::int64_t>(tx)-start.x,static_cast<std::int64_t>(ty)-start.y);
-        const auto b=sample(last,static_cast<std::int64_t>(tx)-end.x,static_cast<std::int64_t>(ty)-end.y);
-        const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c)
-            out.rgb[at+c]=static_cast<Byte>((a[c]*first_weight+b[c]*last_weight)>>8);
     }
 }
-void rainbow(Surface& out,const Layer& layer) {
+template<class Output> void rainbow(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     constexpr std::array<std::array<int,3>,7> colors{{
         {255,0,0},{255,255,0},{0,255,0},{0,255,255},{0,0,255},{255,0,255},{255,0,0}}};
@@ -2118,24 +2468,35 @@ void rainbow(Surface& out,const Layer& layer) {
     const auto& texture=*layer.texture;
     const auto dst=destination(layer);
     const auto bottom=std::min<std::int64_t>(h,static_cast<std::int64_t>(dst.y)+texture.canvas_height);
+    [[maybe_unused]] auto rows=effect_rows(out,96,layer.texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.alpha=weight;
+        op.destination={dst.x,dst.y,texture.canvas_width,texture.canvas_height};
+        if (!gpu_rect(op.destination)) {out.ok=false;return;}
+    }
     for (int y=std::max(0,dst.y);y<bottom;++y) {
         const int phase=(y+h-(layer.effect_state->offset_y%h))%h;
         const auto index=static_cast<std::size_t>(phase/segment);
         std::array<int,3> tint{};
         for (std::size_t c=0;c<3;++c) tint[c]=(colors[index][c]+
             (colors[index+1][c]-colors[index][c])*(phase%segment)/segment)*weight>>8;
-        const int w=texture.canvas_width;
-        picture_pixels(out,texture,{0,y-dst.y,w,1},{dst.x,y,w,1},[&](Byte* pixel,const Byte* sample) {
-            const int a=sample[3];
-            if (!a) return;
-            for (std::size_t c=0;c<3;++c) {
-                const int shade=tint[c]+((sample[c]*(256-weight))>>8);
-                pixel[c]=static_cast<Byte>(a==255?shade:((shade*a)>>8)+((pixel[c]*(256-a))>>8));
-            }
-        });
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            rows.word(static_cast<unsigned>(y),static_cast<unsigned>(tint[0]+256*tint[1]+65536*tint[2]));
+        } else {
+            const int w=texture.canvas_width;
+            picture_pixels(out,texture,{0,y-dst.y,w,1},{dst.x,y,w,1},[&](Byte* pixel,const Byte* sample) {
+                const int a=sample[3];
+                if (!a) return;
+                for (std::size_t c=0;c<3;++c) {
+                    const int shade=tint[c]+((sample[c]*(256-weight))>>8);
+                    pixel[c]=static_cast<Byte>(a==255?shade:((shade*a)>>8)+((pixel[c]*(256-a))>>8));
+                }
+            });
+        }
     }
 }
-void mask_appear(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void mask_appear(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& l=layers[slot];
     if (!l.texture || !l.texture->has_mask || value(l,1)<0 || value(l,1)>=static_cast<int>(layers.size())) return;
     const auto& mask_layer=layers[static_cast<unsigned>(value(l,1))];
@@ -2149,65 +2510,26 @@ void mask_appear(Surface& out,const std::array<Layer,32>& layers,unsigned slot) 
     const auto dst=destination(l);
     const auto right=std::min<std::int64_t>(out.width,static_cast<std::int64_t>(dst.x)+t.canvas_width);
     const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(dst.y)+t.canvas_height);
-    for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
-        const auto src=texel(t,x-dst.x,y-dst.y),m=texel(mask,x,y);
-        if (!src[3]) continue;
-        const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c) {
-            const auto channel=value(l,5)?255-m[c]:m[c];
-            const auto weight=std::clamp(channel*multi+position,std::int64_t{0},std::int64_t{255});
-            const int a=static_cast<int>((weight*src[3])>>8);
-            out.rgb[at+c]=static_cast<Byte>((src[c]*a+out.rgb[at+c]*(256-a))>>8);
-        }
-    }
-}
-void zoom_outline(Surface& out,int cx,int cy,int vx,int vy,bool square,int line_size,
-                  const std::array<int,3>& color,int percent) {
-    line_size=std::clamp(line_size,0,static_cast<int>(std::max(out.width,out.height))*2);
-    if (!line_size) return;
-    if (!square) {
-        if (std::abs(static_cast<std::int64_t>(vx))>std::abs(static_cast<std::int64_t>(vy))) {
-            const float f=static_cast<float>(vy)/static_cast<float>(vx);
-            const float x0=static_cast<float>(-line_size),x1=static_cast<float>(out.width)+static_cast<float>(line_size);
-            const float y0=(static_cast<float>(cx)+static_cast<float>(line_size))*-f+static_cast<float>(cy);
-            const float y1=f*(static_cast<float>(out.width)+static_cast<float>(line_size)-static_cast<float>(cx))+static_cast<float>(cy);
-            for (int i=0;i<line_size;++i) {
-                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
-                line(out,x0,y0+offset,x1,y1+offset,color,percent);
-            }
-        } else {
-            const float f=static_cast<float>(vx)/static_cast<float>(vy);
-            const float y0=static_cast<float>(-line_size),y1=static_cast<float>(out.height)+static_cast<float>(line_size);
-            const float x0=(static_cast<float>(cy)+static_cast<float>(line_size))*-f+static_cast<float>(cx);
-            const float x1=f*(static_cast<float>(out.height)+static_cast<float>(line_size)-static_cast<float>(cy))+static_cast<float>(cx);
-            for (int i=0;i<line_size;++i) {
-                const float offset=static_cast<float>(i)-static_cast<float>(line_size/2);
-                line(out,x0+offset,y0,x1+offset,y1,color,percent);
-            }
-        }
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(123,t,{},{dst.x,dst.y,t.canvas_width,t.canvas_height});
+        op.detail_texture=mask_layer.texture;
+        op.color={static_cast<int>(multi),static_cast<int>(position),value(l,5)};
+        if (!gpu_rect(mask.content)) out.ok=false;
     } else {
-        const auto x0=std::min<std::int64_t>(cx,static_cast<std::int64_t>(cx)+vx);
-        const auto x1=std::max<std::int64_t>(cx,static_cast<std::int64_t>(cx)+vx);
-        const auto y0=std::min<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
-        const auto y1=std::max<std::int64_t>(cy,static_cast<std::int64_t>(cy)+vy);
-        const int left=clamp_int(x0-line_size/2),top=clamp_int(y0-line_size/2);
-        const int span=clamp_int(x1-x0+line_size);
-        box(out,left,top,span,line_size,color,percent);
-        const int lower=std::max(clamp_int(y1-line_size/2),clamp_int(static_cast<std::int64_t>(top)+line_size));
-        const int lower_height=clamp_int(std::max<std::int64_t>(0,y1-line_size/2+line_size-lower));
-        box(out,left,lower,span,lower_height,color,percent);
-        const int gap=clamp_int(static_cast<std::int64_t>(lower)-top-line_size);
-        if (gap>0) {
-            box(out,left,clamp_int(static_cast<std::int64_t>(top)+line_size),line_size,gap,color,percent);
-            int right=clamp_int(x1-line_size/2),right_width=line_size;
-            if (static_cast<std::int64_t>(right)<static_cast<std::int64_t>(left)+right_width) {
-                right_width-=span;right=clamp_int(static_cast<std::int64_t>(left)+span);
+        for (int y=std::max(0,dst.y);y<bottom;++y) for (int x=std::max(0,dst.x);x<right;++x) {
+            const auto src=texel(t,x-dst.x,y-dst.y),m=texel(mask,x,y);
+            if (!src[3]) continue;
+            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) {
+                const auto channel=value(l,5)?255-m[c]:m[c];
+                const auto weight=std::clamp(channel*multi+position,std::int64_t{0},std::int64_t{255});
+                const int a=static_cast<int>((weight*src[3])>>8);
+                out.rgb[at+c]=static_cast<Byte>((src[c]*a+out.rgb[at+c]*(256-a))>>8);
             }
-            if (right_width>0) box(out,right,clamp_int(static_cast<std::int64_t>(top)+line_size),right_width,gap,color,percent);
         }
     }
 }
-void zoom_in(Surface& out,const Layer& layer,bool clipped) {
+template<class Output> void zoom_in(Output& out,const Layer& layer,bool clipped) {
     if (!layer.texture) return;
     const auto& t=*layer.texture;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -2235,31 +2557,29 @@ void zoom_in(Surface& out,const Layer& layer,bool clipped) {
         if (square && (!vx || !vy)) return;
         if (square==1) {cx=p(9);cy=p(10);vx=p(11);vy=p(12);}
     }
-    for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
-        bool visible=true;
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.image(clipped?122:37,t,{},{});
+        op.source={x0,y0,static_cast<int>(dx),static_cast<int>(dy)};
         if (clipped) {
-            if (square) {
-                const auto end_x=static_cast<std::int64_t>(cx)+vx,end_y=static_cast<std::int64_t>(cy)+vy+(vy>0?-1:1);
-                visible=x>=std::min<std::int64_t>(cx,end_x) && x<std::max<std::int64_t>(cx,end_x) &&
-                    y>=std::min<std::int64_t>(cy,end_y) && y<=std::max<std::int64_t>(cy,end_y);
-            } else if (!vy) visible=vx>0?y>=cy:y<=cy;
-            else if (!vx) visible=vy<0?x>=cx:x<=cx;
-            else {
-                const float f=static_cast<float>(vx)/static_cast<float>(vy);
-                const double raw=static_cast<double>(static_cast<float>(static_cast<std::int64_t>(y)-cy)*f+(vy>=0?-1.0F:0.0F)+0.5F);
-                const auto limit=static_cast<std::int64_t>(cx)+static_cast<int>(std::clamp(raw,-1.0e9,1.0e9));
-                visible=vy<0?x>=limit:x<=limit;
+            Table rows(1,out.height);
+            for (int y=0;y<h;++y) {
+                const auto [first,last]=clip_row(y,w,cx,cy,vx,vy,square!=0);
+                rows.pair(static_cast<unsigned>(y),first,last);
             }
+            op.detail_texture=rows.image;
         }
-        if (!visible) continue;
-        const auto src=texel(t,x0+static_cast<int>((x*dx)>>16),y0+static_cast<int>((y*dy)>>16));
-        const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-        for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(src[c]);
+    } else for (int y=0;y<h;++y) {
+        const auto [first,last]=clipped?clip_row(y,w,cx,cy,vx,vy,square!=0):std::array<int,2>{0,w};
+        for (int x=first;x<last;++x) {
+            const auto src=texel(t,x0+static_cast<int>((x*dx)>>16),y0+static_cast<int>((y*dy)>>16));
+            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+            for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(src[c]);
+        }
     }
     if (clipped && p(20)>0) {
         std::array<int,3> color{};
         for (std::size_t i=0;i<3;++i) color[i]=interpolate(layer,p(28+i),p(22+i),p(31),p(32));
-        zoom_outline(out,cx,cy,vx,vy,square!=0,p(20),color,interpolate(layer,p(25),p(21),p(26),p(27)));
+        clip_outline(out,cx,cy,vx,vy,square!=0,p(20),color,interpolate(layer,p(25),p(21),p(26),p(27)));
     }
 }
 void chara_ghost(Surface& out,const Layer& layer) {
@@ -2329,16 +2649,26 @@ void old_firefly_tick(Layer& layer,int width,int height) {
         if ((fly.speed_x<0?x<4:x>width-4) || (fly.speed_y<0?y<4:y>height-4)) fly.period=0;
     }
 }
-void old_fireflies(Surface& out,const Layer& layer) {
+template<class Output> void old_fireflies(Output& out,const Layer& layer) {
     const auto p=[&](std::size_t i){return value(layer,i);};
     const int start=std::clamp(p(12),0,600),end=std::min(600,start+p(1));
     const auto duration=std::max(1U,effects::duration(layer));
     const auto percent=std::clamp<std::int64_t>(100+(static_cast<std::int64_t>(p(14))-100)*layer.count/duration,0,100);
+    [[maybe_unused]] std::shared_ptr<Texture> glow;
     for (int i=start;i<end;++i) {
         const auto& fly=layer.effect_state->old_fireflies[static_cast<std::size_t>(i)];
         if (!fly.period) continue;
         const auto x=fly.x>>8,y=fly.y>>8;
         if (x<4 || y<4 || x>=static_cast<std::int64_t>(out.width)-4 || y>=static_cast<std::int64_t>(out.height)-4) continue;
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const bool first=!glow;
+            if (first) glow=Table(8,8).image;
+            auto& op=out.effect(71);
+            op.texture=glow;op.content=op.source=glow->content;
+            op.destination={static_cast<int>(x)-4,static_cast<int>(y)-4,8,8};
+            op.alpha=(p(8)<0?1:0)|(p(9)<0?2:0)|(p(10)<0?4:0);
+            if (!first) continue;
+        }
         for (int yy=0;yy<8;++yy) for (int xx=0;xx<8;++xx) {
             const int dx=(xx-4)*2+1,dy=(yy-4)*2+1;
             const double radius=std::sqrt(static_cast<double>(dx*dx+dy*dy));
@@ -2347,7 +2677,9 @@ void old_fireflies(Surface& out,const Layer& layer) {
             for (std::size_t c=0;c<3;++c) {
                 const auto source=static_cast<std::int64_t>(p(8+c));
                 const int amount=static_cast<int>(std::clamp((std::abs(source)-attenuation)*percent/100,std::int64_t{0},std::int64_t{255}));
-                out.rgb[at+c]=static_cast<Byte>(std::clamp(static_cast<int>(out.rgb[at+c])+(source<0?-amount:amount),0,255));
+                if constexpr (std::is_same_v<Output,GpuCanvas>)
+                    glow->pixels.rgba[static_cast<unsigned>(yy*8+xx)*4+c]=static_cast<Byte>(amount);
+                else out.rgb[at+c]=static_cast<Byte>(std::clamp(static_cast<int>(out.rgb[at+c])+(source<0?-amount:amount),0,255));
             }
         }
     }
@@ -2374,9 +2706,13 @@ void rain_tick(Layer& layer,int width,int height) {
         if (drop.y>=static_cast<std::int64_t>(height)*256) rain_spawn(layer,drop,width,height,false);
     }
 }
-void rain(Surface& out,const Layer& layer) {
+template<class Output> void rain(Output& out,const Layer& layer) {
     const std::array<int,3> color{std::clamp(value(layer,5),0,255),std::clamp(value(layer,6),0,255),
         std::clamp(value(layer,7),0,255)};
+    // The line raster is one bit per pixel regardless of the number or
+    // overlap of drops. Upload only coverage, never the underlying scene.
+    [[maybe_unused]] auto coverage=effect_rows(out,13,{},(out.width+31)/32);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) out.ops.back().color=color;
     for (const auto& drop:layer.effect_state->drops) {
         const auto x=(drop.x+128)>>8,y=drop.y/256;
         if (y>=out.height || y+drop.length<0) continue;
@@ -2387,8 +2723,14 @@ void rain(Surface& out,const Layer& layer) {
         for (std::int64_t i=0;i<=steps;++i) {
             const auto xx=x+(dx*i+length/2)/length,yy=y+(dy*i+length/2)/length;
             if (xx<0 || yy<0 || xx>=out.width || yy>=out.height) continue;
-            const auto at=(static_cast<std::size_t>(yy)*out.width+static_cast<std::size_t>(xx))*3;
-            for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(color[c]);
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                const auto at=static_cast<std::size_t>(yy)*coverage.image->pixels.width*4+
+                              static_cast<std::size_t>(xx)/8;
+                coverage.image->pixels.rgba[at]|=static_cast<Byte>(1U<<(static_cast<unsigned>(xx)&7U));
+            } else {
+                const auto at=(static_cast<std::size_t>(yy)*out.width+static_cast<std::size_t>(xx))*3;
+                for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(color[c]);
+            }
         }
     }
 }
@@ -2442,7 +2784,7 @@ void falling_tick(Layer& layer,int width,int height) {
         }
     }
 }
-void falling_sprites(Surface& out,const Layer& layer,const AnimationTexture& assets) {
+template<class Output> void falling_sprites(Output& out,const Layer& layer,const AnimationTexture& assets) {
     if (!assets) return;
     const bool flower=layer.effect==12;
     auto texture=assets(flower?"sys/ta_eff_saku":"sys/ta_eff_snow");
@@ -2544,7 +2886,7 @@ void sprites_tick(Layer& layer,int width,int height) {
         pin_sprite(layer,sprite,layer.effect==27?sprite[6]:attached,width,height);
     }
 }
-void wandering_sprites(Surface& out,const Layer& layer) {
+template<class Output> void wandering_sprites(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const int w=value(layer,1),h=value(layer,2),variants=std::max(1,value(layer,5));
     if (w<1 || h<1 || w>layer.texture->canvas_width || h>layer.texture->canvas_height) return;
@@ -2592,7 +2934,7 @@ void fish_tick(Layer& layer) {
                                 std::min<std::int64_t>(frames,std::numeric_limits<int>::max()));
     }
 }
-void swimming_fish(Surface& out,const Layer& layer) {
+template<class Output> void swimming_fish(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const int w=value(layer,2),h=value(layer,3);
     if (w<1 || h<1 || w>layer.texture->canvas_width || h>layer.texture->canvas_height) return;
@@ -2607,7 +2949,7 @@ void swimming_fish(Surface& out,const Layer& layer) {
         normal_picture(out,*layer.texture,{col*w,row*h,w,h},{fish[0],fish[1],w,h},true);
     }
 }
-void spiral_sprites(Surface& out,const Layer& layer) {
+template<class Output> void spiral_sprites(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto p=[&](std::size_t i){return value(layer,i);};
     const int w=p(1),h=p(2),variants=std::max(1,p(3)),angles=std::clamp(p(4),1,360);
@@ -2693,7 +3035,7 @@ void petals_tick(Layer& layer,int width,int height) {
             particle.variant=-1;
     }
 }
-void petals(Surface& out,const Layer& layer) {
+template<class Output> void petals(Output& out,const Layer& layer) {
     if (!layer.texture || layer.count>=std::max(1U,duration(layer)) || value(layer,4)==-1) return;
     const auto& texture=*layer.texture;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -2734,7 +3076,7 @@ void rays_tick(Layer& layer) {
         ray.phase=ray.reverse?60+random_below(layer,160):1+random_below(layer,2);
     }
 }
-void sun_rays(Surface& out,const Layer& layer) {
+template<class Output> void sun_rays(Output& out,const Layer& layer) {
     const auto length=std::max(1U,duration(layer));
     const auto frame=duration(layer)?std::min(layer.count,length):1U;
     const int light=static_cast<int>(static_cast<std::uint64_t>(frame)*65536/length);
@@ -2742,7 +3084,12 @@ void sun_rays(Surface& out,const Layer& layer) {
     const int from_right=value(layer,1)!=0;
     const int direction=from_right?-1:1;
     const auto& rays=layer.effect_state->particles;
-    for (std::size_t i=0;i<std::min<std::size_t>(5,rays.size());++i) {
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        int mask=0;
+        for (std::size_t i=0;i<std::min<std::size_t>(5,rays.size());++i)
+            if (rays[i].reverse) mask|=1<<i;
+        if (mask) out.effect(15).color={light,from_right,mask};
+    } else for (std::size_t i=0;i<std::min<std::size_t>(5,rays.size());++i) {
         if (!rays[i].reverse) continue;
         const int index=static_cast<int>(i);
         const int start=(width*from_right+direction*(index-2)*96)*256;
@@ -2771,7 +3118,8 @@ void flare_tick(Layer& layer) {
         else flare[6]=random_below(layer,60)+30;
     }
 }
-void sun_flare(Surface& out,const Layer& layer) {
+template<class Output> void sun_flare(Output& out,const Layer& layer) {
+    [[maybe_unused]] auto spans=effect_spans(out);
     const auto length=static_cast<std::int64_t>(std::max(1U,duration(layer)));
     const auto frame=duration(layer)?std::min<std::int64_t>(layer.count,length):1;
     const auto at=[&](std::size_t start,std::size_t end) {
@@ -2787,7 +3135,9 @@ void sun_flare(Surface& out,const Layer& layer) {
         const int radius=std::clamp(flare[1],1,135),inner=std::clamp(flare[2],0,radius-1);
         const Ellipse disk{x,y,radius,radius};
         const std::array<int,3> color{flare[3],flare[4],flare[5]};
-        if (!inner) { ellipse_overlay(out,disk,nullptr,color,100,true);continue; }
+        if constexpr (std::is_same_v<Output,Surface>) {
+            if (!inner) { ellipse_overlay(out,disk,nullptr,color,100,true);continue; }
+        }
         const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
         const auto top=std::max<std::int64_t>(0,static_cast<std::int64_t>(y)-radius);
         const auto bottom=std::min<std::int64_t>(height,static_cast<std::int64_t>(y)+radius+1);
@@ -2795,13 +3145,17 @@ void sun_flare(Surface& out,const Layer& layer) {
             const auto [left,right]=disk.span(static_cast<int>(row),width);
             const auto distance=std::abs(row-y);
             const auto add=[&](int from,int to) {
-                for (int column=from;column<to;++column) {
+                if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                    int packed=0;
+                    for (auto c:color) packed=packed*512+255+(inner?(c&255):std::clamp(c,-255,255));
+                    spans.append(row,from,to,packed&32767,packed>>15);
+                } else for (int column=from;column<to;++column) {
                     const auto pixel=(static_cast<std::size_t>(row)*out.width+static_cast<unsigned>(column))*3;
                     for (std::size_t c=0;c<3;++c)
                         out.rgb[pixel+c]=static_cast<Byte>(std::min(255,out.rgb[pixel+c]+(color[c]&255)));
                 }
             };
-            if (distance>inner) add(left,right);
+            if (!inner || distance>inner) add(left,right);
             else {
                 const auto extent=static_cast<int>(std::sqrt(static_cast<double>(inner*inner-distance*distance))+0.5);
                 const auto low=std::min<std::int64_t>(width-1,static_cast<std::int64_t>(x)-extent);
@@ -2811,6 +3165,7 @@ void sun_flare(Surface& out,const Layer& layer) {
             }
         }
     }
+    if constexpr (std::is_same_v<Output,GpuCanvas>) spans.emit(out,51);
 }
 void flare_init(Layer& layer) {
     auto& p=layer.parameters;
@@ -2856,7 +3211,8 @@ void speed_streak_tick(Layer& layer) {
         if (value(layer,4)>0?streak.x>right:streak.x<left) speed_streak_spawn(layer,streak,false);
     }
 }
-void speed_streaks(Surface& out,const Layer& layer) {
+template<class Output> void speed_streaks(Output& out,const Layer& layer) {
+    [[maybe_unused]] auto spans=effect_spans(out);
     const int left=std::clamp(value(layer,8),0,static_cast<int>(out.width));
     const auto right=std::min<std::int64_t>(out.width,static_cast<std::int64_t>(value(layer,8))+value(layer,10));
     const std::array<int,3> color{value(layer,5)&255,value(layer,6)&255,value(layer,7)&255};
@@ -2865,21 +3221,28 @@ void speed_streaks(Surface& out,const Layer& layer) {
         const auto row=[&](std::int64_t y,int solid,int fade) {
             if (y<0 || y>=out.height) return;
             const auto first=std::max<std::int64_t>(left,start),last=std::min(right,end-solid);
-            if (last>first) box(out,static_cast<int>(first),static_cast<int>(y),static_cast<int>(last-first),1,color,100);
             const auto origin=end-fade,tail=std::min(right,origin+64);
-            for (auto x=std::max<std::int64_t>(left,origin);x<tail;++x) {
-                const int opacity=255-static_cast<int>(x-origin)*4;
-                const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
-                for (std::size_t c=0;c<3;++c)
-                    out.rgb[at+c]=static_cast<Byte>((color[c]*opacity+out.rgb[at+c]*(255-opacity))>>8);
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                spans.append(y,first,last,-1,0);
+                const auto begin=std::max<std::int64_t>(left,origin);
+                if (begin<tail) spans.append(y,begin,tail,static_cast<int>(begin-origin),0);
+            } else {
+                if (last>first) box(out,static_cast<int>(first),static_cast<int>(y),static_cast<int>(last-first),1,color,100);
+                for (auto x=std::max<std::int64_t>(left,origin);x<tail;++x) {
+                    const int opacity=255-static_cast<int>(x-origin)*4;
+                    const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<std::size_t>(x))*3;
+                    for (std::size_t c=0;c<3;++c)
+                        out.rgb[at+c]=static_cast<Byte>((color[c]*opacity+out.rgb[at+c]*(255-opacity))>>8);
+                }
             }
         };
         if (streak.reverse) row(streak.y,80,80);
         row(static_cast<std::int64_t>(streak.y)+1,64,64);
         if (streak.reverse) row(static_cast<std::int64_t>(streak.y)+2,64,80);
     }
+    if constexpr (std::is_same_v<Output,GpuCanvas>) spans.emit(out,85,{},color);
 }
-void staff_roll(Surface& out,const Layer& layer,unsigned slot,const AnimationTexture& assets) {
+template<class Output> void staff_roll(Output& out,const Layer& layer,unsigned slot,const AnimationTexture& assets) {
     if (!layer.texture) return;
     const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -2896,6 +3259,13 @@ void staff_roll(Surface& out,const Layer& layer,unsigned slot,const AnimationTex
         if (!texture || (mask_mode==2 && !texture->has_mask)) continue;
         const auto right=std::min<std::int64_t>(width,static_cast<std::int64_t>(dst.x)+texture->canvas_width);
         const auto bottom=std::min<std::int64_t>(height,start_y+texture->canvas_height);
+        if (bottom<=std::max<std::int64_t>(0,start_y) || right<=std::max(0,dst.x)) continue;
+        [[maybe_unused]] auto offsets=effect_rows(out,80,texture);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            auto& op=out.ops.back();
+            op.alpha=mask_mode;
+            op.destination.x=dst.x;
+        }
         const auto key=texel(*texture,0,0);
         for (auto y=std::max<std::int64_t>(0,start_y);y<bottom;++y) {
             const auto segment=static_cast<std::size_t>(std::upper_bound(bounds.begin(),bounds.end(),y)-bounds.begin()-1);
@@ -2906,12 +3276,16 @@ void staff_roll(Surface& out,const Layer& layer,unsigned slot,const AnimationTex
             const Rect src{0,static_cast<int>(y-start_y),texture->canvas_width,1};
             const Rect row{dst.x,static_cast<int>(y),texture->canvas_width,1};
             if (right<=std::max(0,dst.x)) continue;
-            picture_pixels(out,*texture,src,row,[&](Byte* pixel,const Byte* sample) {
-                if (mask_mode==2?sample[3]==0:sample[0]==key[0] && sample[1]==key[1] && sample[2]==key[2]) return;
-                const int weight=mask_mode==2?(sample[3]*opacity)>>8:opacity;
-                for (std::size_t c=0;c<3;++c)
-                    pixel[c]=static_cast<Byte>(((sample[c]*weight)>>8)+((pixel[c]*(256-weight))>>8));
-            });
+            if constexpr (std::is_same_v<Output,GpuCanvas>) {
+                offsets.pair(static_cast<unsigned>(y),src.y,opacity);
+            } else {
+                picture_pixels(out,*texture,src,row,[&](Byte* pixel,const Byte* sample) {
+                    if (mask_mode==2?sample[3]==0:sample[0]==key[0] && sample[1]==key[1] && sample[2]==key[2]) return;
+                    const int weight=mask_mode==2?(sample[3]*opacity)>>8:opacity;
+                    for (std::size_t c=0;c<3;++c)
+                        pixel[c]=static_cast<Byte>(((sample[c]*weight)>>8)+((pixel[c]*(256-weight))>>8));
+                });
+            }
         }
     }
 }
@@ -2920,7 +3294,7 @@ const Texture* referenced_picture(const std::array<Layer,32>& layers,unsigned se
     return index>=0 && static_cast<std::size_t>(index)<layers.size()?
         layers[static_cast<std::size_t>(index)].texture.get():nullptr;
 }
-void waterfall(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void waterfall(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& layer=layers[slot];
     const auto p=[&](std::size_t i){return value(layer,i);};
     const auto* texture=referenced_picture(layers,slot,p(4));
@@ -2934,6 +3308,8 @@ void waterfall(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
     }
     const double v=p(5)*0.01,gravity=p(6)*0.01,shift=tick*v;
     const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(p(2))+p(3));
+    [[maybe_unused]] auto offsets=plane_rows(out,91,*texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) out.ops.back().destination.x=std::clamp(p(1),-w,static_cast<int>(out.width));
     for (int y=std::max(0,p(2));y<bottom;++y) {
         const auto row=static_cast<std::int64_t>(y)-p(2);
         const double square=v*v+2*gravity*static_cast<double>(row);
@@ -2943,12 +3319,16 @@ void waterfall(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
         const int wrapped=static_cast<int>(std::fmod(std::trunc(phase+0.5),h));
         const int source_y=(wrapped+h)%h;
         const int opacity=static_cast<int>(std::clamp(v/speed*256+0.5,0.0,256.0));
-        picture_pixels(out,*texture,{0,source_y,w,1},{p(1),y,w,1},[&](Byte* pixel,const Byte* sample) {
-            if (!sample[3]) return;
-            const int source=sample[3]==255?opacity:sample[3]*opacity/256;
-            const int target=(sample[3]==255?256:255)-source;
-            for (std::size_t c=0;c<3;++c) pixel[c]=static_cast<Byte>((sample[c]*source+pixel[c]*target)>>8);
-        });
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            offsets.pair(static_cast<unsigned>(y),source_y,opacity+1);
+        } else {
+            picture_pixels(out,*texture,{0,source_y,w,1},{p(1),y,w,1},[&](Byte* pixel,const Byte* sample) {
+                if (!sample[3]) return;
+                const int source=sample[3]==255?opacity:sample[3]*opacity/256;
+                const int target=(sample[3]==255?256:255)-source;
+                for (std::size_t c=0;c<3;++c) pixel[c]=static_cast<Byte>((sample[c]*source+pixel[c]*target)>>8);
+            });
+        }
     }
 }
 void displaced_row(Surface& out,const Texture& texture,int x,int y,int start,int row,int width,bool alpha) {
@@ -2961,7 +3341,7 @@ void displaced_row(Surface& out,const Texture& texture,int x,int y,int start,int
             pixel[c]=static_cast<Byte>(a==255?sample[c]:((sample[c]*a)>>8)+((pixel[c]*(255-a))>>8));
     });
 }
-void sway(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void sway(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& layer=layers[slot];
     const auto p=[&](std::size_t i){return value(layer,i);};
     const auto* texture=referenced_picture(layers,slot,p(7));
@@ -2983,13 +3363,24 @@ void sway(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
     const double range=static_cast<double>(p(2))+p(3);
     const double base=returning?p(2)-range*easing:-static_cast<double>(p(3))+range*easing;
     const int frequency=std::max(1,p(10));
+    [[maybe_unused]] auto offsets=plane_rows(out,92,*texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.destination={left,top,width,height};
+        op.add={texture->canvas_width,texture->canvas_height,left-dst.x};
+    }
     for (int y=0;y<height;++y) {
         const double phase_y=static_cast<double>((static_cast<std::int64_t>(y)+p(12))%frequency)*(6.28318/frequency);
         const double flutter=p(9)>0?p(9)*std::cos(phase_y):0;
         const double amount=1-std::sin((p(8)?height-y:y)*(3.14159/(2.0*height)));
         const auto shift=static_cast<std::int64_t>((base+flutter)*amount+0.5);
-        displaced_row(out,*texture,clamp_int(static_cast<std::int64_t>(left)+shift),top+y,left-dst.x,
-                      top-dst.y+y,width,true);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const int x=std::clamp(clamp_int(left+shift),-width,static_cast<int>(out.width));
+            offsets.pair(static_cast<unsigned>(top+y),x,top-dst.y+y);
+        } else {
+            displaced_row(out,*texture,clamp_int(static_cast<std::int64_t>(left)+shift),top+y,left-dst.x,
+                          top-dst.y+y,width,true);
+        }
     }
 }
 void grass_gust_spawn(Layer& layer,Particle& wave,bool initial) {
@@ -3017,7 +3408,7 @@ void grass_gust_tick(Layer& layer) {
         if (outbound?wave.y>value(layer,3):wave.y<value(layer,4)) grass_gust_spawn(layer,wave,false);
     }
 }
-void grass(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
+template<class Output> void grass(Output& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto& layer=layers[slot];
     const auto p=[&](std::size_t i){return value(layer,i);};
     const auto* texture=referenced_picture(layers,slot,p(11));
@@ -3032,6 +3423,9 @@ void grass(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
     const auto bottom=std::min<std::int64_t>(height,static_cast<std::int64_t>(dst.y)+texture->canvas_height);
     const auto& waves=layer.effect_state->particles;
     const auto count=std::min(waves.size(),static_cast<std::size_t>(std::max(0,p(7))));
+    [[maybe_unused]] auto offsets=plane_rows(out,93,*texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>)
+        out.ops.back().destination={0,std::max(0,dst.y),width,clamp_int(bottom)-std::max(0,dst.y)};
     for (int y=std::max(0,dst.y);y<bottom;++y) {
         const int row=y-dst.y;
         const double distance=project*near/std::max(0.1,project-size+row);
@@ -3047,7 +3441,12 @@ void grass(Surface& out,const std::array<Layer,32>& layers,unsigned slot) {
                 shift+=(1-std::cos((distance-from)*6.28318/(to-from)))*wave.variant*scale;
         }
         const auto offset=static_cast<std::int64_t>(std::clamp(shift+0.5,-4294967296.0,4294967296.0));
-        displaced_row(out,*texture,clamp_int(static_cast<std::int64_t>(dst.x)+offset),y,0,row,width,false);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const int x=std::clamp(clamp_int(std::int64_t{dst.x}+offset),-width,static_cast<int>(out.width));
+            offsets.pair(static_cast<unsigned>(y),x,row);
+        } else {
+            displaced_row(out,*texture,clamp_int(static_cast<std::int64_t>(dst.x)+offset),y,0,row,width,false);
+        }
     }
 }
 void cloud_tick(Layer& layer) {
@@ -3062,7 +3461,7 @@ void cloud_tick(Layer& layer) {
     state.offset_x=wrap(state.offset_x,value(layer,2),layer.texture->canvas_width);
     state.offset_y=wrap(state.offset_y,value(layer,3),layer.texture->canvas_height);
 }
-void clouds(Surface& out,const Layer& layer) {
+template<class Output> void clouds(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;
     const int w=texture.canvas_width,h=texture.canvas_height;
@@ -3078,6 +3477,12 @@ void clouds(Surface& out,const Layer& layer) {
     constexpr std::int64_t unit=65536;
     const auto span=w*unit;
     const auto& state=*layer.effect_state;
+    [[maybe_unused]] auto scanlines=effect_rows(out,82,layer.texture,4);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        if (w>32767 || h>32767) {out.ok=false;return;}
+        out.ops.back().color={w,rows,mask?1:0};
+        out.ops.back().alpha=tint && !mask?static_cast<int>(out.width)/2*2:static_cast<int>(out.width);
+    }
     for (int y=0;y<rows;++y) {
         const double depth=near/(1-(y+1)*perspective/rows);
         const double scale_x=scale*depth/near;
@@ -3096,7 +3501,13 @@ void clouds(Surface& out,const Layer& layer) {
             shift[c]=(std::abs(channel)*(y-start)+length/2)/length*(channel<0?-1:1);
         }
         const unsigned columns=tint && !mask?out.width/2U*2U:out.width;
-        for (unsigned x=0;x<columns;++x) {
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const auto at=static_cast<unsigned>(y)*4;
+            scanlines.word(at,static_cast<std::uint32_t>(phase));
+            scanlines.word(at+1,static_cast<std::uint32_t>(step));
+            scanlines.pair(at+2,sy,shift[0]);
+            scanlines.pair(at+3,shift[1],shift[2]);
+        } else for (unsigned x=0;x<columns;++x) {
             const auto source=texel(texture,static_cast<int>(phase/unit),sy);
             phase+=step;
             if (phase>=span) phase-=span;
@@ -3122,7 +3533,7 @@ void shore_tick(Layer& layer) {
         wave.row=((wave.row&2047)+(value(layer,7+i)&2047))&2047;
     }
 }
-void shore(Surface& out,const Layer& layer) {
+template<class Output> void shore(Output& out,const Layer& layer) {
     const auto& waves=layer.effect_state->particles;
     if (waves.size()!=2) return;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -3139,11 +3550,13 @@ void shore(Surface& out,const Layer& layer) {
     const int w=static_cast<int>(out.width),h=static_cast<int>(out.height);
     const int start=std::clamp(p(5),0,h-1),height=std::clamp(p(6),0,h-start);
     const int first=std::clamp(p(1),0,100),second=first*2-first*first/100;
+    [[maybe_unused]] auto spans=effect_spans(out);
     const auto draw_strip=[&](int y,int left,int right,int amount) {
         const int keep=(100-amount)*128/100;
         std::array<int,3> add{};
         for (std::size_t c=0;c<3;++c) add[c]=std::clamp(p(2+c),0,255)*amount/100;
-        for (int x=left;x<right;++x) {
+        if constexpr (std::is_same_v<Output,GpuCanvas>) spans.append(y,left,right,amount,0);
+        else for (int x=left;x<right;++x) {
             const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
             for (std::size_t c=0;c<3;++c)
                 out.rgb[at+c]=static_cast<Byte>(((out.rgb[at+c]*keep)>>7)+add[c]);
@@ -3165,6 +3578,7 @@ void shore(Surface& out,const Layer& layer) {
         draw_strip(start+y,left,right,first);
         draw_strip(start+y,right,std::max(1,bound(edge)),second);
     }
+    if constexpr (std::is_same_v<Output,GpuCanvas>) spans.emit(out,83,{},clamp_color({p(2),p(3),p(4)}));
 }
 struct CondensationPatterns {
     std::array<std::array<Byte,32*32>,4> steam{};
@@ -3236,20 +3650,31 @@ void bath_window_tick(Layer& layer,int width,int height,Point cursor) {
         return -stamp[static_cast<std::size_t>((y*128/wipe.height)*128+x*128/wipe.width)];
     });
 }
-void bath_window(Surface& out,const Layer& layer) {
+template<class Output> void bath_window(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& texture=*layer.texture;
     const Rect area{value(layer,4),value(layer,5),value(layer,6),value(layer,7)};
     const auto& mask=layer.effect_state->condensation;
     if (!texture.has_mask || mask.empty()) { normal_picture(out,texture,area,area,true);return; }
-    picture_pixels(out,texture,area,area,[&](Byte* pixel,const Byte* source) {
-        const auto index=static_cast<std::size_t>(source-texture.pixels.rgba.data())/4;
-        if (index>=mask.size()) return;
-        const int a=mask[index];
-        if (!a) return;
-        for (std::size_t c=0;c<3;++c)
-            pixel[c]=static_cast<Byte>(a==255?source[c]:((source[c]*a)>>8)+((pixel[c]*(256-a))>>8));
-    });
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        const auto pixels=static_cast<std::size_t>(texture.pixels.width)*texture.pixels.height;
+        if (mask.size()!=pixels || !pixels) {out.ok=false;return;}
+        Table data((texture.pixels.width+3)/4,texture.pixels.height);
+        for (std::size_t y=0;y<texture.pixels.height;++y)
+            std::copy_n(mask.data()+y*texture.pixels.width,texture.pixels.width,
+                        data.image->pixels.rgba.data()+y*data.image->pixels.width*4);
+        auto& op=out.image(97,texture,area,area);
+        op.detail_texture=data.image;
+    } else {
+        picture_pixels(out,texture,area,area,[&](Byte* pixel,const Byte* source) {
+            const auto index=static_cast<std::size_t>(source-texture.pixels.rgba.data())/4;
+            if (index>=mask.size()) return;
+            const int a=mask[index];
+            if (!a) return;
+            for (std::size_t c=0;c<3;++c)
+                pixel[c]=static_cast<Byte>(a==255?source[c]:((source[c]*a)>>8)+((pixel[c]*(256-a))>>8));
+        });
+    }
 }
 void sparkles(Surface& out,const Layer& layer,const AnimationTexture& assets) {
     if (!assets) return;
@@ -3325,7 +3750,7 @@ void noise_tick(Layer& layer,int width,int height) {
     }
     noise_raster(layer,width,height);
 }
-void chara_noise(Surface& out,const Layer& layer) {
+template<class Output> void chara_noise(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     const auto& t=*layer.texture;
     const Rect dst=destination(layer);
@@ -3334,16 +3759,27 @@ void chara_noise(Surface& out,const Layer& layer) {
         alpha=std::clamp(interpolate(layer,clamp_int(static_cast<std::int64_t>(value(layer,10))*256),
             clamp_int(static_cast<std::int64_t>(value(layer,9))*256),value(layer,11),value(layer,12))/100,0,256);
     const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(dst.y)+t.canvas_height);
+    [[maybe_unused]] auto offsets=effect_rows(out,107,layer.texture);
+    if constexpr (std::is_same_v<Output,GpuCanvas>) {
+        auto& op=out.ops.back();
+        op.alpha=alpha;
+        op.destination={0,std::max(0,dst.y),t.canvas_width,clamp_int(bottom)};
+    }
     for (int y=std::max(0,dst.y);y<bottom;++y) {
         const auto py=static_cast<std::int64_t>(dst.x)+layer.effect_state->raster[static_cast<std::size_t>(y)];
-        const auto right=std::min<std::int64_t>(out.width,py+t.canvas_width);
-        for (auto x=std::max<std::int64_t>(0,py);x<right;++x) {
-            const auto src=texel(t,clamp_int(x-py),y-dst.y);
-            const int a=alpha*src[3]/256;
-            if (!a) continue;
-            const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-            for (std::size_t c=0;c<3;++c)
-                out.rgb[at+c]=static_cast<Byte>(a>=255?src[c]:(src[c]*a+out.rgb[at+c]*(256-a))>>8);
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const int from=std::clamp(clamp_int(py),-t.canvas_width,static_cast<int>(out.width));
+            offsets.pair(static_cast<unsigned>(y),from,y-dst.y);
+        } else {
+            const auto right=std::min<std::int64_t>(out.width,py+t.canvas_width);
+            for (auto x=std::max<std::int64_t>(0,py);x<right;++x) {
+                const auto src=texel(t,clamp_int(x-py),y-dst.y);
+                const int a=alpha*src[3]/256;
+                if (!a) continue;
+                const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+                for (std::size_t c=0;c<3;++c)
+                    out.rgb[at+c]=static_cast<Byte>(a>=255?src[c]:(src[c]*a+out.rgb[at+c]*(256-a))>>8);
+            }
         }
     }
 }
@@ -3394,7 +3830,7 @@ void firefly_tick(Layer& layer,int width,int height) {
                              fly.y>static_cast<float>(static_cast<std::int64_t>(height)+p(3)/2))) fly.period=0;
     }
 }
-void fireflies(Surface& out,const Layer& layer) {
+template<class Output> void fireflies(Output& out,const Layer& layer) {
     if (!layer.texture || !layer.texture->has_mask) return;
     const auto& t=*layer.texture;
     const auto p=[&](std::size_t i){return value(layer,i);};
@@ -3422,7 +3858,10 @@ void fireflies(Surface& out,const Layer& layer) {
         const int scale=static_cast<int>(std::min<std::int64_t>(65535,std::abs(signed_percent)*256/100));
         const auto right=std::min<std::int64_t>(out.width,static_cast<std::int64_t>(x)+p(2));
         const auto bottom=std::min<std::int64_t>(out.height,static_cast<std::int64_t>(y)+p(3));
-        for (int yy=std::max(0,y);yy<bottom;++yy) for (int xx=std::max(0,x);xx<right;++xx) {
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            const Rect dst{x,y,p(2),p(3)};
+            if (out.visible(dst)) out.image(131,t,{sx,sy,p(2),p(3)},dst).alpha=subtract?-scale:scale;
+        } else for (int yy=std::max(0,y);yy<bottom;++yy) for (int xx=std::max(0,x);xx<right;++xx) {
             const auto src=texel(t,sx+xx-x,sy+yy-y);
             if (!src[3]) continue;
             const auto at=(static_cast<std::size_t>(yy)*out.width+static_cast<unsigned>(xx))*3;
@@ -3486,7 +3925,7 @@ void rain2(Surface& out,const Layer& layer) {
                     clamp_int(static_cast<std::int64_t>(y)+j*h),w,h},true);
     }
 }
-void rain4(Surface& out,const Layer& layer) {
+template<class Output> void rain4(Output& out,const Layer& layer) {
     if (!layer.texture) return;
     const auto& t=*layer.texture;
     if (t.canvas_width<=0 || t.canvas_height<=0) return;
@@ -3517,32 +3956,44 @@ void rain4(Surface& out,const Layer& layer) {
         const int h=clamp_int(static_cast<std::int64_t>(t.canvas_height)*100/d);
         if (w<=0 || h<=0) continue;
         const int x0=p(5)-w/2,y0=p(6)-h/2;
-        const auto first_x=x0>0?-((static_cast<std::int64_t>(x0)+w-1)/w):0;
-        const auto first_y=y0>0?-((static_cast<std::int64_t>(y0)+h-1)/h):0;
-        const auto last_x=x0+w<static_cast<int>(out.width)?
+        [[maybe_unused]] const auto first_x=x0>0?-((static_cast<std::int64_t>(x0)+w-1)/w):0;
+        [[maybe_unused]] const auto first_y=y0>0?-((static_cast<std::int64_t>(y0)+h-1)/h):0;
+        [[maybe_unused]] const auto last_x=x0+w<static_cast<int>(out.width)?
             (static_cast<std::int64_t>(out.width)-x0-w+w-1)/w:0;
-        const auto last_y=y0+h<static_cast<int>(out.height)?
+        [[maybe_unused]] const auto last_y=y0+h<static_cast<int>(out.height)?
             (static_cast<std::int64_t>(out.height)-y0-h+h-1)/h:0;
         const auto step_x=static_cast<std::int64_t>(t.canvas_width)*65536/w;
         const auto step_y=static_cast<std::int64_t>(t.canvas_height)*65536/h;
-        for (auto j=first_y;j<=last_y;++j) for (auto i=first_x;i<=last_x;++i) {
-            const auto tx=static_cast<std::int64_t>(x0)+i*w,ty=static_cast<std::int64_t>(y0)+j*h;
-            const int left=static_cast<int>(std::max<std::int64_t>(0,tx));
-            const int top=static_cast<int>(std::max<std::int64_t>(0,ty));
-            const int right=static_cast<int>(std::min<std::int64_t>(out.width,tx+w));
-            const int bottom=static_cast<int>(std::min<std::int64_t>(out.height,ty+h));
-            const auto skip_x=(left-tx)*t.canvas_width*65536/w;
-            const auto skip_y=(top-ty)*t.canvas_height*65536/h;
-            for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
-                const int sx=static_cast<int>((skip_x+(x-left)*step_x)>>16);
-                const int sy=static_cast<int>((skip_y+(y-top)*step_y)>>16);
-                const auto src=texel(t,sx,sy);
-                if (t.has_mask ? !src[3] : (src[0]==key[0] && src[1]==key[1] && src[2]==key[2])) continue;
-                const int a=t.has_mask?(alpha==100?src[3]:(src[3]*(alpha*256/100))>>8):alpha*256/100;
-                const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
-                for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(
-                    alpha==100 && (!t.has_mask || a==255)?src[c]:
-                    ((src[c]*a)>>8)+((out.rgb[at+c]*(255-a))>>8));
+        if constexpr (std::is_same_v<Output,GpuCanvas>) {
+            // Normalize to the tile crossing (0,0) and keep its sub-pixel
+            // skip separate: truncating step*N differs from truncating N*step.
+            const int x=(x0%w>0?x0%w-w:x0%w),y=(y0%h>0?y0%h-h:y0%h);
+            auto& op=out.image(102,t,{},{x,y,w,h});
+            op.source={static_cast<int>(step_x),static_cast<int>(step_y),
+                       static_cast<int>(std::int64_t{-x}*t.canvas_width*65536/w),
+                       static_cast<int>(std::int64_t{-y}*t.canvas_height*65536/h)};
+            op.alpha=alpha;
+            op.color={key[0],key[1],key[2]};
+        } else {
+            for (auto j=first_y;j<=last_y;++j) for (auto i=first_x;i<=last_x;++i) {
+                const auto tx=static_cast<std::int64_t>(x0)+i*w,ty=static_cast<std::int64_t>(y0)+j*h;
+                const int left=static_cast<int>(std::max<std::int64_t>(0,tx));
+                const int top=static_cast<int>(std::max<std::int64_t>(0,ty));
+                const int right=static_cast<int>(std::min<std::int64_t>(out.width,tx+w));
+                const int bottom=static_cast<int>(std::min<std::int64_t>(out.height,ty+h));
+                const auto skip_x=(left-tx)*t.canvas_width*65536/w;
+                const auto skip_y=(top-ty)*t.canvas_height*65536/h;
+                for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
+                    const int sx=static_cast<int>((skip_x+(x-left)*step_x)>>16);
+                    const int sy=static_cast<int>((skip_y+(y-top)*step_y)>>16);
+                    const auto src=texel(t,sx,sy);
+                    if (t.has_mask ? !src[3] : (src[0]==key[0] && src[1]==key[1] && src[2]==key[2])) continue;
+                    const int a=t.has_mask?(alpha==100?src[3]:(src[3]*(alpha*256/100))>>8):alpha*256/100;
+                    const auto at=(static_cast<std::size_t>(y)*out.width+static_cast<unsigned>(x))*3;
+                    for (std::size_t c=0;c<3;++c) out.rgb[at+c]=static_cast<Byte>(
+                        alpha==100 && (!t.has_mask || a==255)?src[c]:
+                        ((src[c]*a)>>8)+((out.rgb[at+c]*(255-a))>>8));
+                }
             }
         }
     }
@@ -4219,6 +4670,34 @@ void advance(Layer& layer,int width,int height,Point cursor) {
     if (endpoint && value(layer,3)!=0) layer.count=0;
 }
 
+
+template<class Output> void draw_spline(Output& out,const Layer& l,bool background) {
+    if (!l.texture) return;
+    const auto p=[&](std::size_t i){return value(l,i);};
+    const bool cubic=l.effect==62;
+    const int t10000=interpolate(l,0,10000,p(cubic?9U:7U),p(cubic?10U:8U));
+    const float t=static_cast<float>(t10000)*0.0001F;
+    const auto coord=[&](std::size_t axis) {
+        const float a=static_cast<float>(p(1+axis)),b=static_cast<float>(p(3+axis)),c=static_cast<float>(p(5+axis));
+        return spline(t,a,b,c,static_cast<float>(p(7+axis)),cubic);
+    };
+    const Rect dst=destination(l);
+    const Rect src{0,0,l.texture->canvas_width,l.texture->canvas_height};
+    normal_picture(out,*l.texture,src,{clamp_int(static_cast<std::int64_t>(dst.x)+coord(0)),
+        clamp_int(static_cast<std::int64_t>(dst.y)+coord(1)),src.width,src.height},!background);
+}
+template<class Output> void draw_wrap(Output& out,const Layer& l) {
+    if (!l.texture) return;
+    int x=l.effect_state->offset_x,y=l.effect_state->offset_y;
+    const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
+    if (x<0) x+=width;
+    if (y<0) y+=height;
+    for (int j=-1;j<=0;++j) for (int i=-1;i<=0;++i)
+        paint(out,*l.texture,{0,0,width,height},{x+i*width,y+j*height,width,height},100,{},false);
+}
+
+#include "effect_emit.inl"
+
 void draw(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const Surface& saved,
           bool background,const AnimationTexture& animation,bool animation_off,bool speaking) {
     const Layer& l=layers[slot];
@@ -4407,25 +4886,10 @@ void draw(Surface& out,const std::array<Layer,32>& layers,unsigned slot,const Su
                 dst[c]=static_cast<Byte>(((v*a)>>8)+((dst[c]*(256-a))>>8));
             }
         });
-    } else if ((l.effect==62 || l.effect==119) && l.texture) {
-        const bool cubic=l.effect==62;
-        const int t10000=interpolate(l,0,10000,p(cubic?9U:7U),p(cubic?10U:8U));
-        const float t=static_cast<float>(t10000)*0.0001F;
-        const auto coord=[&](std::size_t axis) {
-            const float a=static_cast<float>(p(1+axis)),b=static_cast<float>(p(3+axis)),c=static_cast<float>(p(5+axis));
-            return spline(t,a,b,c,static_cast<float>(p(7+axis)),cubic);
-        };
-        const Rect dst=destination(l);
-        const Rect src{0,0,l.texture->canvas_width,l.texture->canvas_height};
-        normal_picture(out,*l.texture,src,{clamp_int(static_cast<std::int64_t>(dst.x)+coord(0)),
-            clamp_int(static_cast<std::int64_t>(dst.y)+coord(1)),src.width,src.height},!background);
-    } else if (l.effect==94 && l.texture) {
-        int x=l.effect_state->offset_x,y=l.effect_state->offset_y;
-        const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
-        if (x<0) x+=width;
-        if (y<0) y+=height;
-        for (int j=-1;j<=0;++j) for (int i=-1;i<=0;++i)
-            paint(out,*l.texture,{0,0,width,height},{x+i*width,y+j*height,width,height},100,{},false);
+    } else if (l.effect==62 || l.effect==119) {
+        draw_spline(out,l,background);
+    } else if (l.effect==94) {
+        draw_wrap(out,l);
     }
 }
 

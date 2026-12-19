@@ -388,7 +388,7 @@ public:
 private:
     const FrameState& advance_ui_background(const InputState& input,bool loop,unsigned frames,
                                            std::optional<std::uint32_t> elapsed_ms);
-    void finish_present_metadata();
+    void finish_present_metadata(bool gpu=false);
     struct Impl;
     explicit GameSession(std::unique_ptr<Impl> data);
     std::unique_ptr<Impl> data_;

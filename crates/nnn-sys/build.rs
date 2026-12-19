@@ -172,6 +172,7 @@ fn emit_rerun_if_changed(repo_root: &Path) {
     for rel in [
         "platform/ffi/CMakeLists.txt",
         "platform/ffi/emberfall_c.h",
+        "platform/ffi/emberfall_render_backend.h",
         "platform/ffi/emberfall_c.cpp",
         "core/CMakeLists.txt",
         "core/cmake",

@@ -24,6 +24,8 @@ pub use host::{HeadlessPresenter, WindowPresenter};
 
 pub use layer_compose::{
     EfRenderLayerOp, EfRenderRect, EF_RENDER_BACKEND_ABI, EF_RENDER_OP_PICTURE, EF_RENDER_OP_TINT,
+    EF_RENDER_OP_BLUR, EF_RENDER_OP_BLUR_MASK, EF_RENDER_OP_WIPE, EF_RENDER_OP_EFFECT,
+    EF_RENDER_OP_MESSAGE, EF_RENDER_OP_BACKDROP,
 };
 
 /// Upper bound on the logical frame dimensions accepted by the presenter.

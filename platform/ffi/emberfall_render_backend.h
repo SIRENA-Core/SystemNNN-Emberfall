@@ -1,9 +1,9 @@
 /*
- * Emberfall RenderBackend wire protocol (Phase 4, ABI 1).
+ * Emberfall RenderBackend wire protocol (ABI 2).
  *
  * Plain C header (C11 / C++17). It describes the command list that the C++
  * `Layers` emitter hands to the Rust `emberfall-gpu` layer compositor
- * (`ef_android_wgpu_present_story_ops`). The Rust side mirrors these structs
+ * (`ef_android_wgpu_present_story_ops_v2`). The Rust side mirrors these structs
  * with `#[repr(C)]` and asserts the same size/offsets.
  *
  * Semantics: each op is one full-canvas pass applied in order to an opaque
@@ -52,7 +52,7 @@
 extern "C" {
 #endif
 
-#define EF_RENDER_BACKEND_ABI 1u
+#define EF_RENDER_BACKEND_ABI 2u
 
 typedef struct ef_render_rect {
     int32_t x, y, width, height;
@@ -73,7 +73,16 @@ enum ef_render_op_kind {
      * formulas mirrored from effects.cpp.
      */
     EF_RENDER_OP_BLUR = 3,
-    EF_RENDER_OP_BLUR_MASK = 4
+    EF_RENDER_OP_BLUR_MASK = 4,
+    /* Wipe blends the prior pass with texture_rgba using color=(type,step,total)
+     * and, for scanline effects, a bounded table of signed integers. */
+    EF_RENDER_OP_WIPE = 5,
+    /* Effect-specific, signed parameters. additive carries the effect selector. */
+    EF_RENDER_OP_EFFECT = 6,
+    /* Premultiplied message, before the last screen effect, never the cursor. */
+    EF_RENDER_OP_MESSAGE = 7,
+    /* Clipped LPRINT background filter. */
+    EF_RENDER_OP_BACKDROP = 8
 };
 
 typedef struct ef_render_layer_op {
@@ -93,6 +102,13 @@ typedef struct ef_render_layer_op {
     int32_t alpha;                 /* 0..255 (scale 255, rounding 127) */
     /* blur fields: kind 3/4 reuse opacity (kernel_x), color[0] (kernel_y)
      * and alpha (flags); the remaining padding keeps the 128-byte layout. */
+    /* ABI 2 extension. The first 128 bytes are the original LP64 record.
+     * Optional buffers have the same lifetime as texture_rgba. */
+    const int32_t* wipe_data;
+    uint32_t wipe_len;             /* elements, not bytes */
+    const uint8_t* detail_rgba;
+    uint64_t detail_token;
+    ef_render_rect detail_content; /* width and height are the stored dimensions */
 } ef_render_layer_op;
 
 #if defined(__cplusplus)
@@ -114,7 +130,7 @@ EF_RB_STATIC_ASSERT(offsetof(ef_render_rect, height) == 12, "ef_render_rect.heig
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
 /* LP64 layout shared by Android arm64, macOS arm64 and desktop x86-64. */
-EF_RB_STATIC_ASSERT(sizeof(ef_render_layer_op) == 128, "ef_render_layer_op size mismatch");
+EF_RB_STATIC_ASSERT(sizeof(ef_render_layer_op) == 176, "ef_render_layer_op size mismatch");
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, kind) == 0, "kind offset");
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, texture_rgba) == 8, "texture_rgba offset");
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, texture_token) == 16, "texture_token offset");
@@ -131,6 +147,11 @@ EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, color_key) == 104, "color_key o
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, additive) == 108, "additive offset");
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, color) == 112, "color offset");
 EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, alpha) == 124, "alpha offset");
+EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, wipe_data) == 128, "wipe data offset");
+EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, wipe_len) == 136, "wipe length offset");
+EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, detail_rgba) == 144, "detail pixels offset");
+EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, detail_token) == 152, "detail token offset");
+EF_RB_STATIC_ASSERT(offsetof(ef_render_layer_op, detail_content) == 160, "detail rectangle offset");
 #endif
 
 #ifdef __cplusplus

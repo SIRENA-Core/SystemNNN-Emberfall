@@ -683,7 +683,7 @@ struct GameSession::Impl final : nnn::CScriptCallBack {
         }
     };
     ThumbnailPosition presented_pc_thumbnail_position{};
-    bool has_presented_pc_thumbnail=false;
+    bool has_presented_pc_thumbnail=false, gpu_scene_thumbnail=false;
     bool pc_thumbnail_without_message() const noexcept {
         return (frame.wait==Wait::Dialogue && pc_dialogue_thumbnail_without_message) ||
                (frame.wait==Wait::Choice && pc_choice_thumbnail_without_message);
@@ -1286,52 +1286,103 @@ struct GameSession::Impl final : nnn::CScriptCallBack {
         render::paint_texture(out,*art,{0,0,width,height},origin,opacity);
         if (layers&1) render::paint_texture(out,*art,{0,height,width,height},origin);
     }
-    void paint_long_background(render::Surface& out) {
+    // The print configuration is fixed for this session. Keep the clipped
+    // operations and their textures across message-plane and cursor updates.
+    struct LongBackdrop {
+        int width,height;
+        bool image,background;
+        std::vector<render::GpuLayerOp> ops;
+    };
+    std::shared_ptr<const LongBackdrop> long_backdrop;
+    std::shared_ptr<const LongBackdrop> long_background_ops(int width,int height,bool image,bool background) {
+        if (long_backdrop && long_backdrop->width==width && long_backdrop->height==height &&
+            long_backdrop->image==image && long_backdrop->background==background) return long_backdrop;
+        auto result=std::make_shared<LongBackdrop>(LongBackdrop{width,height,image,background,{}});
+        const auto picture=[&](const std::string& name,int x,int y) {
+            const auto art=message_art(name);
+            if (!art || art->canvas_width<=0 || art->canvas_height<=0) return;
+            auto& op=result->ops.emplace_back();
+            op.kind=render::GpuLayerOp::Picture;
+            op.texture=art;
+            op.content=art->content;
+            op.source={0,0,art->canvas_width,art->canvas_height};
+            op.destination={x,y,art->canvas_width,art->canvas_height};
+            op.opacity=100;
+            op.use_alpha=true;
+        };
+        // CCommonPrintMessage draws the additional image before LPrintBG's filter/window.
+        if (image) picture(long_image_name,0,0);
         const auto& config=long_background_config;
         const auto parameter=[&](const std::string& key,int fallback) { return config_int(config,"lprintBG"+key,fallback); };
-        if (long_background_mode&2) {
-            const int width=static_cast<int>(out.width),height=static_cast<int>(out.height);
+        if (background && (long_background_mode&2)) {
             const render::Rect clip{parameter("ClipX",0),parameter("ClipY",0),
                 parameter("ClipSizeX",width),parameter("ClipSizeY",height)};
-            const auto apply=[&](const std::string& type,auto edit) {
+            const auto filter=[&](int mode,const std::string& type,std::array<int,3> color={}) {
                 const int x=parameter(type+"ClipX",clip.x),y=parameter(type+"ClipY",clip.y);
                 const int w=parameter(type+"ClipSizeX",clip.width),h=parameter(type+"ClipSizeY",clip.height);
+                const int left=std::clamp(x,0,width),top=std::clamp(y,0,height);
                 const int right=static_cast<int>(std::clamp<std::int64_t>(std::int64_t{x}+w,0,width));
                 const int bottom=static_cast<int>(std::clamp<std::int64_t>(std::int64_t{y}+h,0,height));
-                for (int row=std::max(0,y);row<bottom;++row)
-                    for (int col=std::max(0,x);col<right;++col)
-                        edit(out.rgb.data()+(static_cast<std::size_t>(row)*out.width+static_cast<unsigned>(col))*3);
+                if (left>=right || top>=bottom) return;
+                auto& op=result->ops.emplace_back();
+                op.kind=render::GpuLayerOp::Backdrop;
+                op.flags=mode;
+                op.color=color;
+                op.destination={left,top,right,bottom}; // Backdrop uses exclusive endpoints.
             };
-            if (parameter("ScreenEffectNega",0))
-                apply("Nega",[](render::Byte* rgb) { for (unsigned c=0;c<3;++c) rgb[c]=255-rgb[c]; });
-            if (parameter("ScreenEffectGrey",0))
-                apply("Grey",[](render::Byte* rgb) {
-                    const auto grey=static_cast<render::Byte>((76*rgb[0]+150*rgb[1]+29*rgb[2])>>8);
-                    std::fill_n(rgb,3,grey);
-                });
+            if (parameter("ScreenEffectNega",0)) filter(0,"Nega");
+            if (parameter("ScreenEffectGrey",0)) filter(1,"Grey");
             const auto channels=[&](const std::string& tag,int fallback,int inherit) {
                 const int r=parameter(tag+"R",fallback),g=parameter(tag+"G",r),b=parameter(tag+"B",g);
                 const int green=g==inherit ? r : g;
                 return std::array<int,3>{r,green,b==inherit ? green : b};
             };
             const auto multi=channels("Multi",100,-1);
-            if (multi!=std::array<int,3>{100,100,100})
-                apply("Multi",[&](render::Byte* rgb) {
-                    for (unsigned c=0;c<3;++c)
-                        rgb[c]=static_cast<render::Byte>((rgb[c]*(std::clamp(multi[c],0,100)*256/100))>>8);
-                });
+            if (multi!=std::array<int,3>{100,100,100}) filter(2,"Multi",multi);
             const auto add=channels("Delta",0,-9999);
-            if (add!=std::array<int,3>{})
-                apply("AddSub",[&](render::Byte* rgb) {
+            if (add!=std::array<int,3>{}) filter(3,"AddSub",add);
+        }
+        if (background && (long_background_mode&1))
+            picture(config_text(config,"lprintBGFileName","ta_fullMessageWindow"),
+                std::clamp(parameter("PrintX",0),-1000000,1000000),std::clamp(parameter("PrintY",0),-1000000,1000000));
+        long_backdrop=result;
+        return result;
+    }
+    static void paint_long_ops(render::Surface& out,const LongBackdrop& backdrop) {
+        for (const auto& op:backdrop.ops) {
+            const auto& dst=op.destination;
+            if (op.kind==render::GpuLayerOp::Picture) {
+                render::paint_texture(out,*op.texture,op.source,{dst.x,dst.y});
+                continue;
+            }
+            const auto apply=[&](auto edit) {
+                const int right=std::min(dst.width,static_cast<int>(out.width));
+                const int bottom=std::min(dst.height,static_cast<int>(out.height));
+                for (int row=dst.y;row<bottom;++row)
+                    for (int col=dst.x;col<right;++col)
+                        edit(out.rgb.data()+(static_cast<std::size_t>(row)*out.width+static_cast<unsigned>(col))*3);
+            };
+            if (op.flags==0)
+                apply([](render::Byte* rgb) { for (unsigned c=0;c<3;++c) rgb[c]=255-rgb[c]; });
+            else if (op.flags==1)
+                apply([](render::Byte* rgb) {
+                    const auto grey=static_cast<render::Byte>((76*rgb[0]+150*rgb[1]+29*rgb[2])>>8);
+                    std::fill_n(rgb,3,grey);
+                });
+            else if (op.flags==2)
+                apply([&](render::Byte* rgb) {
                     for (unsigned c=0;c<3;++c)
-                        rgb[c]=static_cast<render::Byte>(std::clamp(rgb[c]+std::clamp(add[c],-255,255),0,255));
+                        rgb[c]=static_cast<render::Byte>((rgb[c]*(std::clamp(op.color[c],0,100)*256/100))>>8);
+                });
+            else if (op.flags==3)
+                apply([&](render::Byte* rgb) {
+                    for (unsigned c=0;c<3;++c)
+                        rgb[c]=static_cast<render::Byte>(std::clamp(rgb[c]+std::clamp(op.color[c],-255,255),0,255));
                 });
         }
-        if (long_background_mode&1) {
-            const auto art=message_art(config_text(config,"lprintBGFileName","ta_fullMessageWindow"));
-            if (art) render::paint_texture(out,*art,{0,0,art->canvas_width,art->canvas_height},
-                {std::clamp(parameter("PrintX",0),-1000000,1000000),std::clamp(parameter("PrintY",0),-1000000,1000000)});
-        }
+    }
+    void paint_long_background(render::Surface& out) {
+        paint_long_ops(out,*long_background_ops(static_cast<int>(out.width),static_cast<int>(out.height),false,true));
     }
     render::Layers::OverlapDecoration overlap_decoration() {
         if (ui_mode) return {};
@@ -4906,10 +4957,17 @@ struct GameSession::Impl final : nnn::CScriptCallBack {
         } else if (presented_source || render_preview) {
             if (native && !presented_source) paint_native_panel(native_panel);
             const auto& image=presented_source ? *presented_source : native ? native_panel.surface : renderer->surface();
-            for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-                const auto offset=(static_cast<std::size_t>(y)*image.height/height*image.width+
-                    static_cast<std::size_t>(x)*image.width/width)*3;
-                thumb.pixels.push_back((std::uint32_t{image.rgb[offset]}<<16U)|(std::uint32_t{image.rgb[offset+1]}<<8U)|image.rgb[offset+2]);
+            if (!image.width || !image.height ||
+                image.rgb.size()/3U/image.width<image.height) {
+                // A deferred GPU snapshot may fail to materialize under memory
+                // pressure. Keep the save valid with the normal blank preview.
+                thumb.pixels.resize(static_cast<std::size_t>(width)*height);
+            } else {
+                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                    const auto offset=(static_cast<std::size_t>(y)*image.height/height*image.width+
+                        static_cast<std::size_t>(x)*image.width/width)*3;
+                    thumb.pixels.push_back((std::uint32_t{image.rgb[offset]}<<16U)|(std::uint32_t{image.rgb[offset+1]}<<8U)|image.rgb[offset+2]);
+                }
             }
         } else thumb.pixels.resize(static_cast<std::size_t>(width)*height);
         if (pc_save_log) {
@@ -5981,8 +6039,11 @@ std::vector<nnn::Byte> GameSession::export_pc_save(const std::vector<std::uint32
 std::vector<nnn::Byte> GameSession::export_presented_pc_save() {
     auto& d=*data_;
     if (d.has_presented_pc_thumbnail && d.presented_pc_thumbnail_position.matches(expected_plane_key(),d.frame)) {
-        if (d.pc_thumbnail_without_message())
+        if (d.pc_thumbnail_without_message()) {
+            if (d.gpu_scene_thumbnail)
+                return pc::write_save(d.make_pc_save({},0,0,&d.renderer->presented_scene(),false));
             return export_pc_save(d.presented_pc_thumbnail,d.pc_thumbnail_width,d.pc_thumbnail_height);
+        }
         return pc::write_save(d.make_pc_save({},0,0,&presented_surface(),false));
     }
     return pc::write_save(d.make_pc_save({},0,0,nullptr,false));
@@ -6048,21 +6109,24 @@ const render::Surface& GameSession::scene_surface() {
 }
 void GameSession::set_message_plane(std::shared_ptr<const render::MessagePlane> plane) {
     render::Layers::MessageDecoration backdrop;
+    std::vector<render::GpuLayerOp> backdrop_ops;
+    const bool visible=!plane || plane->show_backdrop;
     const bool long_dialogue=!data_->ui_mode && data_->frame.wait==Wait::Dialogue &&
         data_->frame.dialogue.layout_command==lprint;
-    const bool image=long_dialogue && !data_->long_image_name.empty();
-    const bool background=data_->long_background_mode &&
+    const bool image=long_dialogue && !data_->long_image_name.empty() && (visible || !data_->long_image_off_with_window);
+    const bool background=visible && data_->long_background_mode &&
         (draw_message()==DrawMessage::LongBackground || (long_dialogue && !data_->cutins.active()));
-    if (image || background) backdrop=[impl=data_.get(),image,background](render::Surface& out,bool visible) {
-        // CCommonPrintMessage draws the additional image before LPrintBG's filter/window.
-        if (image && (visible || !impl->long_image_off_with_window)) {
-            if (const auto art=impl->message_art(impl->long_image_name))
-                render::paint_texture(out,*art,{0,0,art->canvas_width,art->canvas_height},{0,0});
+    if (image || background) {
+        auto program=data_->long_background_ops(static_cast<int>(data_->renderer->width()),
+            static_cast<int>(data_->renderer->height()),image,background);
+        if (!program->ops.empty()) {
+            backdrop_ops=program->ops;
+            // Deferred readback must replay the same visibility, clips and textures.
+            backdrop=[program=std::move(program)](render::Surface& out,bool) { Impl::paint_long_ops(out,*program); };
         }
-        if (visible && background) impl->paint_long_background(out);
-    };
+    }
     const bool draw_screen_slot=!(data_->frame.wait==Wait::Choice && !data_->choice_draws_scene);
-    data_->renderer->set_message_plane(std::move(plane),std::move(backdrop),draw_screen_slot);
+    data_->renderer->set_message_plane(std::move(plane),std::move(backdrop),draw_screen_slot,std::move(backdrop_ops));
 }
 void GameSession::clear_message_plane() noexcept { data_->renderer->clear_message_plane(); }
 bool GameSession::needs_message_plane() const noexcept {
@@ -6086,8 +6150,9 @@ GameSession::PlaneKey GameSession::expected_plane_key() const noexcept {
         0
     }};
 }
-void GameSession::finish_present_metadata() {
+void GameSession::finish_present_metadata(bool gpu) {
     auto& d=*data_;
+    d.gpu_scene_thumbnail=gpu && d.pc_thumbnail_without_message();
     const auto wait=d.frame.wait;
     const bool chart=wait==Wait::Modal && d.frame.modal && d.frame.modal->mode==nnn::RuntimeMode::SelectChart;
     if (d.ui_mode || (wait!=Wait::Dialogue && wait!=Wait::Choice && wait!=Wait::Place && !chart)) {
@@ -6098,7 +6163,7 @@ void GameSession::finish_present_metadata() {
     d.presented_pc_thumbnail_position.word=d.frame.word;
     d.presented_pc_thumbnail_position.script=d.frame.script;
     d.has_presented_pc_thumbnail=true;
-    if (!d.pc_thumbnail_without_message()) return;
+    if (d.gpu_scene_thumbnail || !d.pc_thumbnail_without_message()) return;
     const auto& image=d.renderer->composed_scene();
     const auto width=static_cast<unsigned>(d.pc_thumbnail_width),height=static_cast<unsigned>(d.pc_thumbnail_height);
     auto& pixels=d.presented_pc_thumbnail;
@@ -6114,10 +6179,8 @@ GameSession::GpuStoryFrame GameSession::prepare_gpu_story_frame() {
     GpuStoryFrame frame{};
     auto& d=*data_;
     if (d.ui_mode || d.frame.wait==Wait::NativePanel) return frame;
-    // The PC mini-CG "without message" thumbnail reads composed_scene() (the
-    // CPU output_) synchronously after present, so keep the CPU scene base for
-    // that configuration and only use GPU scene ops when it is not active.
-    const auto view=d.renderer->prepare_gpu_story(!d.pc_thumbnail_without_message());
+    const bool plain=d.frame.wait==Wait::Draw || d.frame.wait==Wait::Overlap;
+    const auto view=d.renderer->prepare_gpu_story(true,plain);
     if (!view.eligible) return frame;
     frame.scene=view.scene;
     frame.plane=view.plane;
@@ -6153,8 +6216,8 @@ void GameSession::after_present() {
 void GameSession::after_present_gpu() {
     auto& d=*data_;
     if (d.frame.wait==Wait::NativePanel) { after_present(); return; }
-    d.renderer->after_present_gpu();
-    finish_present_metadata();
+    d.renderer->after_present_gpu(d.pc_thumbnail_without_message());
+    finish_present_metadata(true);
 }
 const render::Surface& GameSession::presented_surface() const noexcept {
     return data_->frame.wait==Wait::NativePanel ? data_->native_panel.presented : data_->renderer->presented_surface();

@@ -31,7 +31,10 @@ struct Texture {
 // platform/ffi/emberfall_render_backend.h). One op is one full-canvas pass
 // applied in order on top of the previous scene texture.
 struct GpuLayerOp {
-    enum Kind : std::int32_t { Picture = 1, Tint = 2, Blur = 3, BlurMask = 4 };
+    enum Kind : std::int32_t {
+        Picture = 1, Tint = 2, Blur = 3, BlurMask = 4, Wipe = 5, Effect = 6,
+        Message = 7, Backdrop = 8
+    };
     std::int32_t kind = 0;
     // Picture: crop pixels stay alive while the op vector is cached.
     std::shared_ptr<const Texture> texture;
@@ -45,6 +48,11 @@ struct GpuLayerOp {
     std::int32_t alpha = 0;
     // Blur / BlurMask (Phase 8 blur family).
     std::int32_t kernel_x = 0, kernel_y = 0, flags = 0;
+    // Optional effect data. Pointers passed to the renderer only borrow these
+    // buffers for the synchronous submission.
+    std::shared_ptr<const Texture> detail_texture;
+    std::uint64_t detail_token = 0;
+    std::vector<std::int32_t> wipe_data;
 };
 
 void paint_texture(Surface& out,const Texture& texture,Rect source,Point origin,int opacity=100);
@@ -153,27 +161,22 @@ public:
     // The scene-only counterpart of the just-composed story frame.
     const Surface& composed_scene() const noexcept { return output_; }
     void set_message_plane(std::shared_ptr<const MessagePlane> plane,MessageDecoration backdrop={},
-                           bool draw_screen_slot=true);
+                           bool draw_screen_slot=true,std::vector<GpuLayerOp> backdrop_ops={});
     void clear_message_plane() noexcept;
     bool message_plane_active() const noexcept { return message_plane_active_; }
     void after_present();
     void set_presented_solid(Byte r,Byte g,Byte b);
     void clear_presented() noexcept {
+        if (presented_gpu_pending_) materialize_gpu_pending();
         presented_={}; presented_gpu_pending_=false; gpu_pending_plane_.reset();
-        gpu_story_base_=false; gpu_scene_unbuilt_=false; gpu_pending_slots_={};
+        gpu_story_base_=false; gpu_scene_unbuilt_=false; gpu_pending_scene_.reset(); gpu_staged_scene_.reset(); gpu_wipe_pending_=false;
     }
     const Surface& presented_surface() const noexcept {
         if (presented_gpu_pending_) const_cast<Layers*>(this)->materialize_gpu_pending();
         return presented_;
     }
-    // Phase 3/4 GPU story split: prepares the scene base (scene layers, optional
-    // screen-effect scene cache and message backdrop) without blending the
-    // message plane or drawing the last slot after it. Only frames that need
-    // no post-plane last-slot draw are eligible; ineligible calls leave all
-    // observable state untouched so the caller can keep the software path.
-    // Phase 4: when every enabled scene layer maps to supported GPU ops (and no
-    // saved/backdrop/last-slot dependency exists) the scene itself is exposed as
-    // `scene_ops` instead of the CPU `scene` base (`scene_gpu=true`).
+    // A candidate is committed only by after_present_gpu(). A failed submit
+    // must leave the prior clean frame available to captures and transitions.
     struct GpuStoryView {
         const Surface* scene=nullptr;
         const MessagePlane* plane=nullptr;
@@ -183,10 +186,16 @@ public:
         bool scene_gpu=false;
         bool eligible=false;
     };
-    GpuStoryView prepare_gpu_story(bool allow_scene_gpu=true);
+    GpuStoryView prepare_gpu_story(bool allow_scene_gpu=true,bool allow_plain=false);
     // Equivalent to after_present() without calling surface(): the presented
     // clean frame is materialized lazily when queried.
-    void after_present_gpu();
+    void after_present_gpu(bool keep_scene=false);
+    // A scene-only mini-CG is requested by a subset of games. Materialize
+    // it lazily on save, and never include the message or floating controls.
+    const Surface& presented_scene() noexcept {
+        if (presented_gpu_pending_) materialize_gpu_pending();
+        return presented_scene_;
+    }
     bool has_last_decorated_endpoint() const noexcept { return !last_decorated_endpoint_.rgb.empty(); }
     bool screen_layer_active() const noexcept;
     void capture_screen_layer(bool enable,OverlapDecoration backdrop={});
@@ -231,6 +240,8 @@ private:
     Surface scene_base_, story_output_, presented_;
     std::shared_ptr<const MessagePlane> message_plane_;
     MessageDecoration message_backdrop_;
+    std::vector<GpuLayerOp> backdrop_ops_;
+    std::shared_ptr<const Texture> saved_texture_,wipe_before_,wipe_after_;
     std::uint32_t overlap_time_ = 0, overlap_count_ = 0;
     int overlap_type_=0;
     unsigned screen_slot_=31;
@@ -260,20 +271,31 @@ private:
     bool gpu_scene_unbuilt_ = false;
     bool presented_gpu_pending_ = false;
     std::shared_ptr<const MessagePlane> gpu_pending_plane_;
-    std::vector<GpuLayerOp> gpu_ops_;
-    // Slot snapshot taken at GPU-scene prepare time so a later lazy
-    // materialization rebuilds the exact presented frame even if the live
-    // slots have advanced since.
-    std::array<Layer,32> gpu_pending_slots_{};
-    std::uint32_t gpu_pending_hidden_ = 0;
+    std::vector<GpuLayerOp> gpu_wipe_ops_;
+    struct GpuScene {
+        std::vector<GpuLayerOp> ops;
+        std::array<Layer,32> slots;
+        std::uint32_t hidden = 0;
+        bool animation_off = false, speaking = false, draw_last = false, captures = false;
+        bool has_text = false, base_ready = false;
+        MessageDecoration backdrop;
+    };
+    std::shared_ptr<GpuScene> gpu_pending_scene_,gpu_staged_scene_;
+    Surface presented_scene_;
+    bool keep_presented_scene_=false;
+    bool gpu_staged_wipe_=false, gpu_wipe_pending_=false;
+    std::uint32_t gpu_wipe_count_=0;
     std::unordered_map<const Texture*,std::pair<std::weak_ptr<const Texture>,std::uint64_t>> gpu_texture_tokens_;
     std::uint64_t message_revision_ = 0;
     void invalidate() noexcept { dirty_=true; ++revision_; }
     void compose(Surface& out,const OverlapDecoration& decorate={});
     void compose_story(bool rebuild_scene);
     void prepare_story_base(bool rebuild_scene);
-    void rebuild_story_base(const std::array<Layer,32>& slots,std::uint32_t hidden,bool apply_backdrop);
-    bool emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops);
+    void rebuild_story_base(const GpuScene* snapshot=nullptr);
+    bool emit_gpu_scene_ops(std::vector<GpuLayerOp>& ops,bool& captures);
+    bool bind_gpu_textures(std::vector<GpuLayerOp>& ops);
+    bool emit_gpu_wipe(std::vector<GpuLayerOp>& ops);
+    void draw_gpu_snapshot(GpuScene& scene,const MessagePlane* plane);
     std::uint64_t gpu_texture_token(const std::shared_ptr<const Texture>& texture);
     void materialize_gpu_pending() noexcept;
     void finalize_gpu_story_base();
