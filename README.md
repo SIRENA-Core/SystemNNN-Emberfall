@@ -8,7 +8,7 @@
 
 **Android 8.0 及以上 · ARM64**　[下载已发布的 APK](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/latest) · [播放器说明](platform/android/README.md) · [从源码构建](platform/android/BUILDING.md)
 
-本页介绍 **0.9.1（构建号 89）** 的源码功能。下载时请核对发布页上的版本号。[0.8.1 安装包](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/tag/v0.8.1) 不包含下文的限帧设置和实时 FPS 面板。
+本页介绍 **0.9.1** 的源码功能。下载时请核对发布页上的版本号。[0.8.1 安装包](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/tag/v0.8.1) 不包含下文的限帧设置和实时 FPS 面板。
 
 移植作者 [PorisRora](https://github.com/PorisRora)
 
@@ -42,7 +42,7 @@
 
 ## 移植测试游戏
 
-在 MuMu（Android 15，ARM64 转译）上用 [0.9.1 构建 89](https://github.com/SIRENA-Core/SystemNNN-Emberfall/tree/1f900a42df484dbd31910db766ea0a967c951b88) 的插件快进 **10 款游戏、11 套安装**，逐项对照同版桌面内核。510 项结果一致，包括 463 次脚本退出、43 次返回流程图、3 次返回章节地图和 1 个接续存档点。多条路线可能到达同一结局。
+在 MuMu（Android 15，ARM64 转译）上用 [0.9.1](https://github.com/SIRENA-Core/SystemNNN-Emberfall/tree/1f900a42df484dbd31910db766ea0a967c951b88) 的插件快进 **10 款游戏、11 套安装**，逐项对照同版桌面内核。510 项结果一致，包括 463 次脚本退出、43 次返回流程图、3 次返回章节地图和 1 个接续存档点。多条路线可能到达同一结局。
 
 | 测试游戏 | 检查项 | 主要覆盖 |
 | --- | ---: | --- |
