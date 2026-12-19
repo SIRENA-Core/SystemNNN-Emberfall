@@ -31,9 +31,9 @@ JAVA_DIR = ROOT / "platform/android/player/java"
 DEFAULT_OUTPUT = ROOT / "crates/emberfall-android/src/legacy_trampolines.rs"
 
 CLASSES = ("NativeGame", "NativeUiPreview", "MoviePlayback")
-# 157 + 20 + 8 = 185 Java-declared JNI entry points (Phase 2a baseline).
-EXPECTED_COUNTS = {"NativeGame": 157, "NativeUiPreview": 20, "MoviePlayback": 8}
-# Ten extra legacy C++ exports exist without a Java declaration (for example
+# TYN's 158 NativeGame methods plus the standalone open/openWithRuntime pair.
+EXPECTED_COUNTS = {"NativeGame": 160, "NativeUiPreview": 20, "MoviePlayback": 8}
+# Extra legacy C++ exports exist without a Java declaration (for example
 # copyStoryFrame/takeScreenLayer); only Java-declared methods get trampolines.
 JNI_PACKAGE_PREFIX = "Java_com_tyranor_runtime_systemnnn_"
 LEGACY_PREFIX = "ef_legacy_"

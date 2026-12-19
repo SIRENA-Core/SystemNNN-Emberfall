@@ -64,7 +64,7 @@ mod presenter;
 
 #[cfg(target_os = "android")]
 pub use presenter::{
-    present_frame_ffi, present_story_ffi, present_story_ops_ffi, readback_clean_ffi,
+    adapter_backend_ffi, present_frame_ffi, present_story_ffi, present_story_ops_ffi, readback_clean_ffi,
     release_surface_ffi,
 };
 

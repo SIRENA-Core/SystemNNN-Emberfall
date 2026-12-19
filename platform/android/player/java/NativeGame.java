@@ -13,6 +13,9 @@ final class NativeGame {
     static final int SELECT_PLACE_MODE=22,SELECT_PLACE2_MODE=35;
     static native long open(byte[] path, int sampleRate);
     static native long openWithRuntime(byte[] path,int sampleRate,long contextToken);
+    static native long openWithOptions(byte[] path,int sampleRate,long contextToken,boolean analyzeExecutable,boolean debugMode);
+    static native Object[] debugSnapshot(long handle);
+    static native byte[][] statusOverlay(long handle,int type,int mode);
     static native long openReplay(byte[] path,int sampleRate,long contextToken,byte[] script,int[] films,int hiddenLayers);
     static native long retainContext(long gameHandle);
     static native long cloneContext(long contextToken);

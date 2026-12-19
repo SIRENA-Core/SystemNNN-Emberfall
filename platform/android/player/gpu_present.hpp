@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 // Pure C protocol header (platform/ffi): included by relative path so this
 // header keeps working without the ffi include directory in the search path
@@ -21,6 +23,7 @@ namespace emberfall::android {
 // surface_binding.hpp with no include paths).
 #ifdef EF_GPU_PRESENTER
 extern "C" int ef_android_wgpu_present(void* window,const unsigned char* rgb,unsigned width,unsigned height);
+extern "C" int ef_android_wgpu_backend();
 extern "C" void ef_android_wgpu_release(void* window);
 // Phase 3 story composition: scene ⊕ message plane offscreen clean texture,
 // clean ⊕ floating display-only overlay, cached plane uploads by revision.
@@ -155,6 +158,7 @@ inline bool try_gpu_readback_clean(SurfaceT& out) {
     }
 }
 
+inline int gpu_backend() noexcept { return ef_android_wgpu_backend(); }
 inline void release_gpu_surface(ANativeWindow* window) noexcept {
     if (window) ef_android_wgpu_release(window);
 }
@@ -165,7 +169,37 @@ template<class GpuFrame>
 inline bool try_gpu_present_story(ANativeWindow*,const GpuFrame&) noexcept { return false; }
 template<class SurfaceT>
 inline bool try_gpu_readback_clean(SurfaceT&) noexcept { return false; }
+inline int gpu_backend() noexcept { return 0; }
 inline void release_gpu_surface(ANativeWindow*) noexcept {}
 #endif
+
+// Owned and sampled by one game worker. The presenter is process-wide and
+// also handles menus and other sessions, so its aggregate counts do not apply.
+struct PresentationStats {
+    enum class Path { Cpu, Scene, Story, Upload };
+    int backend=0;
+    std::uint64_t frames=0,scenes=0,stories=0,uploads=0,failed=0,pending=0,total_ns=0;
+
+    void presented(Path path,std::uint64_t elapsed_ns) noexcept {
+        backend=path==Path::Cpu ? 1 : gpu_backend();
+        ++frames;
+        total_ns+=elapsed_ns;
+        switch (path) {
+        case Path::Scene: ++scenes;break;
+        case Path::Story: ++stories;break;
+        case Path::Upload: ++uploads;break;
+        case Path::Cpu: break;
+        }
+    }
+
+    std::array<std::int32_t,8> snapshot(bool attached) const noexcept {
+        const auto bounded=[](std::uint64_t value) {
+            constexpr auto limit=std::numeric_limits<std::int32_t>::max();
+            return value>static_cast<std::uint64_t>(limit) ? limit : static_cast<std::int32_t>(value);
+        };
+        return {attached?backend:0,bounded(frames),bounded(scenes),bounded(stories),bounded(uploads),
+                bounded(failed),bounded(frames?total_ns/frames/1000:0),bounded(pending)};
+    }
+};
 
 }

@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_jni_trampolines import (  # noqa: E402
     CLASSES,
+    EXPECTED_COUNTS,
     ROOT,
     parse_declarations,
 )
@@ -205,9 +206,10 @@ def main() -> int:
             print(f"  {symbol}")
     if duplicates:
         failed = True
-    if len(expected) != 185:
+    expected_total = sum(EXPECTED_COUNTS.values())
+    if len(expected) != expected_total:
         failed = True
-        print(f"FAIL: expected 185 Java-declared methods, parsed {len(expected)}")
+        print(f"FAIL: expected {expected_total} Java-declared methods, parsed {len(expected)}")
 
     if failed:
         return 1

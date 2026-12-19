@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-// ---- NativeGame (157 methods) ----
+// ---- NativeGame (160 methods) ----
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_open(
@@ -50,6 +50,69 @@ pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_open
         ) -> i64;
     }
     unsafe { legacy(env, class, path, sampleRate, contextToken) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_openWithOptions(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    path: *mut ::core::ffi::c_void,
+    sampleRate: i32,
+    contextToken: i64,
+    analyzeExecutable: u8,
+    debugMode: u8,
+) -> i64 {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeGame_openWithOptions"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            path: *mut ::core::ffi::c_void,
+            sampleRate: i32,
+            contextToken: i64,
+            analyzeExecutable: u8,
+            debugMode: u8,
+        ) -> i64;
+    }
+    unsafe { legacy(env, class, path, sampleRate, contextToken, analyzeExecutable, debugMode) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_debugSnapshot(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+) -> *mut ::core::ffi::c_void {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeGame_debugSnapshot"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+        ) -> *mut ::core::ffi::c_void;
+    }
+    unsafe { legacy(env, class, handle) }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_tyranor_runtime_systemnnn_NativeGame_statusOverlay(
+    env: *mut ::core::ffi::c_void,
+    class: *mut ::core::ffi::c_void,
+    handle: i64,
+    arg_type: i32,
+    mode: i32,
+) -> *mut ::core::ffi::c_void {
+    unsafe extern "C" {
+        #[link_name = "ef_legacy_NativeGame_statusOverlay"]
+        fn legacy(
+            env: *mut ::core::ffi::c_void,
+            class: *mut ::core::ffi::c_void,
+            handle: i64,
+            arg_type: i32,
+            mode: i32,
+        ) -> *mut ::core::ffi::c_void;
+    }
+    unsafe { legacy(env, class, handle, arg_type, mode) }
 }
 
 #[no_mangle]

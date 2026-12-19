@@ -31,6 +31,7 @@
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -729,11 +730,26 @@ impl Presenter {
                 info.name, info.backend, info.device_type, info.driver, info.driver_info, info.vendor, info.device
             ),
         );
+        let code = match info.backend {
+            wgpu::Backend::Vulkan => 2,
+            wgpu::Backend::Gl => 3,
+            _ => 4,
+        };
+        ADAPTER_BACKEND.store(code, Ordering::Relaxed);
         Ok((core, active))
     }
 }
 
 static STATE: Mutex<Presenter> = Mutex::new(Presenter::new());
+
+// Device-level information only. A window change does not replace the adapter.
+// The C++ session samples this after its own successful GPU submission, never
+// as a liveness signal or as evidence that a frame used GPU scene composition.
+static ADAPTER_BACKEND: AtomicI32 = AtomicI32::new(0);
+
+pub fn adapter_backend_ffi() -> i32 {
+    ADAPTER_BACKEND.load(Ordering::Relaxed)
+}
 
 fn lock_state() -> std::sync::MutexGuard<'static, Presenter> {
     // Recover the guard after an unwind to detach the surface before

@@ -38,6 +38,14 @@ pub unsafe extern "C" fn ef_android_wgpu_present(
     unsafe { emberfall_gpu::present_frame_ffi(window, rgb, width, height) }
 }
 
+/// Adapter selected for successful wgpu submissions (2 Vulkan, 3 GLES, 4 other).
+/// This does not change the existing 1/0 result of any present entry point.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn ef_android_wgpu_backend() -> i32 {
+    emberfall_gpu::adapter_backend_ffi()
+}
+
 /// Phase 3 story composition export: `scene ⊕ plane` offscreen clean texture
 /// plus `clean ⊕ floating` display to the swap chain. Returns 1 on success,
 /// 0 when C++ must fall back to its software path.

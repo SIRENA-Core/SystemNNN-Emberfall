@@ -15,11 +15,13 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace {
 using emberfall::scene::GameSession;
+using emberfall::android::PresentationStats;
 using emberfall::android::SurfaceBinding;
 using SurfaceRef=std::shared_ptr<SurfaceBinding>;
 struct StoryScreenLayer {
@@ -40,6 +42,7 @@ std::mutex gpu_clean_mutex;
 std::uint64_t gpu_clean_serial=0;
 struct Player {
     std::deque<std::string> script_debug_messages;
+    std::optional<PresentationStats> presentation;
     std::unique_ptr<GameSession> game;
     emberfall::scene::StoryCompositor compositor;
     SurfaceRef surface;
@@ -205,25 +208,30 @@ bool read_current_clean(Player& p,emberfall::render::Surface& out) {
     });
     return copied;
 }
-jlong present(Player& p) {
+jlong present(Player& p,bool from_tick=false) {
+    using Clock=std::chrono::steady_clock;
+    using Path=PresentationStats::Path;
+    using Outcome=emberfall::scene::StoryCompositor::PresentOutcome;
     const bool visible=has_surface(p);
-    if (!p.compositor.mailbox()->attached()) {
+    bool attempted=false;
+    jlong queued_at=0;
+    // Sample queued_at before posting for the SurfaceTexture timestamp check.
+    // The additional end timestamp is needed only when debugging is enabled.
+    const auto posted=[&](Path path,Clock::time_point started,Clock::time_point queued) {
+        queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(queued.time_since_epoch()).count();
+        if (p.presentation) {
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started);
+            p.presentation->presented(path,static_cast<std::uint64_t>(elapsed.count()));
+        }
+    };
+    const auto submit_rgb=[&](const emberfall::render::Surface& src) {
         p.clean_submission=0;
-        p.game->capture_screen_layer(visible && draws_story_ui(p));
-        if (!visible || (!p.repaint && !p.game->needs_redraw())) return 0;
-        const auto& src=p.static_title.rgb.empty() ? p.game->surface() : p.static_title;
-        jlong queued_at=0;
         p.surface->submit([&](ANativeWindow* window) {
-            {
-                // Sample the monotonic clock before presenting so the
-                // SurfaceTexture timestamp is never older than the queued_at
-                // value returned to Java (quickLoadNotice check).
-                const auto now=std::chrono::steady_clock::now().time_since_epoch();
-                if (emberfall::android::try_gpu_present(window,src)) {
-                    p.repaint=false;
-                    queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-                    return;
-                }
+            attempted=true;
+            const auto started=Clock::now();
+            if (emberfall::android::try_gpu_present(window,src)) {
+                posted(Path::Upload,started,started);
+                return;
             }
             if (p.window_geometry_pending) {
                 if (ANativeWindow_setBuffersGeometry(window,static_cast<int>(p.width),static_cast<int>(p.height),WINDOW_FORMAT_RGBA_8888)!=0)
@@ -231,90 +239,56 @@ jlong present(Player& p) {
                 p.window_geometry_pending=false;
             }
             ANativeWindow_Buffer dst{};
-            if (ANativeWindow_lock(window,&dst,nullptr)!=0) { p.repaint=true; return; }
-            if (emberfall::android::rgba_window_buffer(dst,static_cast<int>(src.width),static_cast<int>(src.height))) {
+            if (ANativeWindow_lock(window,&dst,nullptr)!=0) return;
+            const bool copied=emberfall::android::rgba_window_buffer(dst,static_cast<int>(src.width),static_cast<int>(src.height));
+            if (copied)
                 copy_scene_rgba(src,static_cast<std::uint8_t*>(dst.bits),static_cast<std::size_t>(dst.stride)*4);
-                p.repaint=false;
-            } else {
+            else {
                 emberfall::android::clear_window_buffer(dst);
-                p.repaint=true;
                 p.window_geometry_pending=true;
             }
-            // The SurfaceTexture receives the native producer's monotonic timestamp.
-            const auto now=std::chrono::steady_clock::now().time_since_epoch();
-            if (ANativeWindow_unlockAndPost(window)!=0) p.repaint=true;
-            if (!p.repaint) queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+            const auto queued=Clock::now();
+            if (ANativeWindow_unlockAndPost(window)==0 && copied) posted(Path::Cpu,started,queued);
         });
-        // Native-only hosts share the same successful-presentation boundary.
-        if (queued_at!=0 && p.static_title.rgb.empty()) p.game->after_present();
-        return queued_at;
-    }
-    p.game->capture_screen_layer(false);
-    if (!visible) return 0;
-    jlong queued_at=0;
-    const auto* override_surface=p.static_title.rgb.empty() ? nullptr : &p.static_title;
-    const auto outcome=p.compositor.present(*p.game,p.repaint,!p.title,
-        [&](const emberfall::render::Surface& src) {
-            p.clean_submission=0;
-            bool posted=false;
-            p.surface->submit([&](ANativeWindow* window) {
-                {
-                    // Sample the monotonic clock before presenting so the
-                    // SurfaceTexture timestamp is never older than queued_at.
-                    const auto now=std::chrono::steady_clock::now().time_since_epoch();
-                    if (emberfall::android::try_gpu_present(window,src)) {
-                        posted=true;
-                        queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-                        return;
-                    }
-                }
-                if (p.window_geometry_pending) {
-                    if (ANativeWindow_setBuffersGeometry(window,static_cast<int>(p.width),static_cast<int>(p.height),WINDOW_FORMAT_RGBA_8888)!=0)
-                        return;
-                    p.window_geometry_pending=false;
-                }
-                ANativeWindow_Buffer dst{};
-                if (ANativeWindow_lock(window,&dst,nullptr)!=0) return;
-                const bool copied=emberfall::android::rgba_window_buffer(dst,static_cast<int>(src.width),static_cast<int>(src.height));
-                if (copied)
-                    copy_scene_rgba(src,static_cast<std::uint8_t*>(dst.bits),static_cast<std::size_t>(dst.stride)*4);
-                else {
-                    emberfall::android::clear_window_buffer(dst);
-                    p.window_geometry_pending=true;
-                }
-                const auto now=std::chrono::steady_clock::now().time_since_epoch();
-                if (ANativeWindow_unlockAndPost(window)==0 && copied) {
-                    posted=true;
-                    queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-                }
-            });
-            return posted;
-        },override_surface,
-        [&](const GameSession::GpuStoryFrame& gpu) {
-            bool posted=false;
-            if (!p.surface) return false;
-            p.surface->submit([&](ANativeWindow* window) {
+        return queued_at!=0;
+    };
+    if (!p.compositor.mailbox()->attached()) {
+        p.clean_submission=0;
+        p.game->capture_screen_layer(visible && draws_story_ui(p));
+        if (!visible || (!p.repaint && !p.game->needs_redraw())) return 0;
+        const auto& src=p.static_title.rgb.empty() ? p.game->surface() : p.static_title;
+        p.repaint=!submit_rgb(src);
+        if (!p.repaint && p.static_title.rgb.empty()) p.game->after_present();
+    } else {
+        p.game->capture_screen_layer(false);
+        if (!visible) return 0;
+        const auto* override_surface=p.static_title.rgb.empty() ? nullptr : &p.static_title;
+        const auto outcome=p.compositor.present(*p.game,p.repaint,!p.title,submit_rgb,override_surface,
+            [&](const GameSession::GpuStoryFrame& gpu) {
+                p.surface->submit([&](ANativeWindow* window) {
+                    attempted=true;
 #ifdef EF_GPU_PRESENTER
-                std::lock_guard lock(gpu_clean_mutex);
+                    std::lock_guard lock(gpu_clean_mutex);
 #endif
-                // Sample the monotonic clock before presenting so the
-                // SurfaceTexture timestamp is never older than queued_at.
-                const auto now=std::chrono::steady_clock::now().time_since_epoch();
-                if (emberfall::android::try_gpu_present_story(window,gpu)) {
-                    p.clean_submission=++gpu_clean_serial;
-                    p.clean_scene_revision=p.game->screen_layer_revision();
-                    posted=true;
-                    queued_at=std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-                }
+                    const auto started=Clock::now();
+                    if (emberfall::android::try_gpu_present_story(window,gpu)) {
+                        p.clean_submission=++gpu_clean_serial;
+                        p.clean_scene_revision=p.game->screen_layer_revision();
+                        posted(gpu.scene_gpu?Path::Scene:Path::Story,started,started);
+                    }
+                });
+                return queued_at!=0;
             });
-            return posted;
-        });
-    using Outcome=emberfall::scene::StoryCompositor::PresentOutcome;
-    if (outcome==Outcome::Presented) {
-        p.repaint=false;
-        p.plane_submitted_at=queued_at;
+        if (outcome==Outcome::Presented) {
+            p.repaint=false;
+            p.plane_submitted_at=queued_at;
+        } else if (outcome==Outcome::SubmitFailed) p.repaint=true;
+        else if (from_tick && outcome==Outcome::SkippedPending && p.presentation)
+            ++p.presentation->pending;
     }
-    else if (outcome==Outcome::SubmitFailed) p.repaint=true;
+    // A failed scene pass may still succeed via full RGB upload or window
+    // copy. Detaching before SurfaceBinding invoked us is not a failed post.
+    if (p.presentation && attempted && !queued_at) ++p.presentation->failed;
     return queued_at;
 }
 void frame_meta(JNIEnv* env,Player& p,jintArray meta) {
@@ -375,6 +349,7 @@ jlong open_game(JNIEnv* env,jbyteArray path,jint rate,emberfall::scene::SessionO
         options.queue_audio_events=false;
         options.filename_encoder=emberfall::android::filename_encoder(env);
         auto p=std::make_unique<Player>();
+        if (debug_mode) p->presentation.emplace();
         p->compositor.set_warning_logger([](const std::string& warning) {
             __android_log_print(ANDROID_LOG_WARN,"SystemNNN","%s",warning.c_str());
         });
@@ -481,7 +456,9 @@ API void JNICALL FN(deactivateSurface)(JNIEnv*,jclass,jlong token) {
 }
 API void JNICALL FN(bindSurface)(JNIEnv*,jclass,jlong handle,jlong token) {
     auto& p=player(handle);
-    p.surface=token ? *reinterpret_cast<const SurfaceRef*>(token) : SurfaceRef{};
+    auto surface=token ? *reinterpret_cast<const SurfaceRef*>(token) : SurfaceRef{};
+    if (p.presentation && p.surface!=surface) p.presentation->backend=0;
+    p.surface=std::move(surface);
     p.clean_submission=0;
     p.plane_submitted_at=0;
     p.repaint=true;
@@ -658,7 +635,7 @@ void tick(JNIEnv* env,jlong handle,jint ms,jint x,jint y,jboolean advance,jint c
             return;
         }
         if (!replay && has_surface(p) && p.compositor.waiting_for_draw(*p.game)) {
-            present(p);
+            present(p,true);
             p.game->reset_frame_pacing();
             frame_meta(env,p,meta);
             if (with_clock) {const jint clock_values[]={0,0};env->SetIntArrayRegion(meta,7,2,clock_values);}
@@ -711,7 +688,7 @@ void tick(JNIEnv* env,jlong handle,jint ms,jint x,jint y,jboolean advance,jint c
         const bool replace_large=before_large!=large_dialogue(f) && p.game->needs_redraw();
         const bool stage=!mailbox_attached && stage_story && has_surface(p) && story && (before_overlap!=in_overlap || replace_large);
         if (stage_story) *stage_story=stage;
-        if (!replay && !stage) present(p);
+        if (!replay && !stage) present(p,true);
         frame_meta(env,p,meta);
         if (with_clock) {
             const jint values[]={sampled ? sampled->date : 0,sampled ? sampled->milliseconds : 0};
@@ -830,7 +807,7 @@ API jobjectArray JNICALL FN(debugSnapshot)(JNIEnv* env,jclass,jlong handle) {
         };
         const auto& layers=game.layers();
         const auto active_layers=std::count_if(layers.begin(),layers.end(),[](const auto& layer){return layer.enabled;});
-        auto result=env->NewObjectArray(4,env->FindClass("java/lang/Object"),nullptr);
+        auto result=env->NewObjectArray(5,env->FindClass("java/lang/Object"),nullptr);
         if (!result) return nullptr;
         auto values=int_array(env,{static_cast<int>(state.wait),static_cast<int>(state.word),game.mode(),
             static_cast<int>(p.width),static_cast<int>(p.height),static_cast<int>(active_layers),
@@ -838,9 +815,14 @@ API jobjectArray JNICALL FN(debugSnapshot)(JNIEnv* env,jclass,jlong handle) {
             static_cast<int>(layout.layer_records),static_cast<int>(layout.source),static_cast<int>(layout.message_width),
             static_cast<int>(layout.loaded_message_width),active(playback.voices),active(playback.sounds),
             static_cast<int>(game.warnings().size()),static_cast<int>(game.frame_ms())});
-        if (!values) return nullptr;
+        if (!values || env->ExceptionCheck()) return nullptr;
+        auto stats=fixed_int_array(env,p.presentation ? p.presentation->snapshot(has_surface(p))
+                                                       : std::array<std::int32_t,8>{});
+        if (!stats || env->ExceptionCheck()) return nullptr;
+        env->SetObjectArrayElement(result,4,stats);
+        if (env->ExceptionCheck()) return nullptr;
         env->SetObjectArrayElement(result,0,values);
-        array_text(env,result,1,state.script);
+        if (!env->ExceptionCheck()) array_text(env,result,1,state.script);
         if (!env->ExceptionCheck()) array_text(env,result,2,playback.bgm.active ? playback.bgm.name : std::string{});
         if (!p.script_debug_messages.empty() && !env->ExceptionCheck()) {
             const auto count=static_cast<jsize>(p.script_debug_messages.size());
