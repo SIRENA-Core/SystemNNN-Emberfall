@@ -2,7 +2,7 @@
 
 - 日期：2026-12-20
 - 方案：单库发行与 TYN 独立拉取，方案 A（独立复制 Fetch 任务）
-- 状态：P0–P2 完成；P3–P7 待实施
+- 状态：P0–P2 完成；P3 工作流/文档已实施，待 CI 试跑与正式发布；P4–P7 待实施
 
 各阶段按实施顺序追加记录。单库发行以 `SIRENA-Core/SystemNNN-Emberfall` Release 的 `libsystemnnn.so` 为交付物，TYN 按 `gradle/systemnnn.properties` 固定版本下载并校验。
 

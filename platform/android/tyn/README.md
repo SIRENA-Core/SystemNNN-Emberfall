@@ -1,15 +1,31 @@
 # SystemNNN-Emberfall · Tyranor-Next 接入
 
-如果只想从 TYN 游戏库启动已安装的 APK，请参阅[第三方模块使用说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/platform/android/README.md)。下面的步骤供需要将引擎内置到宿主的维护者使用。
+本说明面向维护 Tyranor-Next（TYN）内置 SystemNNN 引擎的开发者。自 0.9.1 起，Emberfall 在 GitHub Release 发布 ARM64 单库 `libsystemnnn.so`，TYN 在 Gradle 构建时按固定版本下载并校验，沿用现有运行库压缩、解压和加载路径。玩家安装 TYN 后可离线启动游戏，无需另装 Emberfall APK。
 
-Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运行库从对应版本的已签名 Emberfall ARM64 APK 提取，播放器沿用原 Java 包名和 JNI 入口。运行需要 Android 8.0 及以上、ARM64，以及已解压到宿主可读路径的游戏目录。
+运行需要 Android 8.0 及以上、ARM64，以及已解压到宿主可读路径的游戏目录。TYN 保留原 Java 包名 `com.tyranor.runtime.systemnnn`、`SystemNnnHost`、`PlayerActivity`、`:systemnnn` 进程与存档协议。TYN 1.85（`813d296e`）的 186 条静态 native 契约与 Emberfall 当前 C++ baseline / Rust 候选的导出名称、参数和返回类型逐项一致；Emberfall 多出的 `open`、`openWithRuntime`、`deferTickPresentation`、`presentScheduledFrame`、`stepOnly`、`presentFrame` 为可选方法，TYN 旧宿主不调用。[契约快照](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/platform/android/verify/systemnnn_jni_contract.json)
 
-## 包内文件
+## 发行与消费契约
 
-- `overlay/engine/` 放入 TYN 的 `:engine` 模块。两种接入包都含播放器 Java、`SystemNnnHost` 和许可资产。`split-so` 含 `libsystemnnn.so` 与五个 FFmpeg 共享库。`single-so` 将同一套 FFmpeg 功能静态链接到唯一的 `libsystemnnn.so`。宿主选用其中一套。
-- `integration/` 包含 Manifest 片段、R8 规则、Gradle 与游戏库接入示例。按说明合并到宿主现有文件。[宿主接入示例](integration/host-hooks.md)
-- `source/` 是 Emberfall 可公开的构建源码范围。包含核心、渲染、音频、JNI、独立播放器和构建脚本，也包含 Rust 工作区（`Cargo.toml`、`Cargo.lock`、`crates/`、`.cargo/`、`rust-toolchain.toml`、`deny.toml`）与 `docs/` 方案/阶段记录。
-- `third_party/ffmpeg/` 提供 APK 对应的 FFmpeg 8.1.3 源码压缩包和构建脚本。[第三方许可与源码说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
+| 项目 | 约定 |
+| --- | --- |
+| 发行仓库 | `SIRENA-Core/SystemNNN-Emberfall` |
+| 触发 | `.github/workflows/native-runtime.yml`，`workflow_dispatch`，布尔 `publish` 默认 `false`，仅 `main` 可发布 |
+| Tag | `native-arm64-${GITHUB_SHA:0:7}-${GITHUB_RUN_NUMBER}`，目标为完整构建提交 |
+| Release 附件白名单 | `libsystemnnn.so`、`SHA256SUMS`、`runtime.md` |
+| 下载地址 | `https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/download/{release}/libsystemnnn.so` |
+| 版本锁 | `gradle/systemnnn.properties`，仅 `release` 与 `libsystemnnn.so` 两个键 |
+| Gradle 任务 | 根项目 `:fetchSystemNnnRuntime`，每次执行校验本地摘要；离线缺失/不匹配报错，在线缺失/不匹配下载到唯一临时文件并校验后原子替换 |
+| 下载结果 | `build/systemnnn-runtime/arm64-v8a/libsystemnnn.so` |
+| TYN APK | `assets/engine-runtime/systemnnn.zip.xz`，内层 ZIP 仅一个根条目 `libsystemnnn.so` |
+
+版本锁格式：
+
+```properties
+release=native-arm64-<7位小写提交摘要>-<十进制运行编号>
+libsystemnnn.so=<64位小写十六进制SHA256>
+```
+
+下载以 TYN 代码审查过的锁文件为准；上游 `SHA256SUMS` 用于升级核对，构建时不从网络动态获取预期摘要。`runtime.md` 记录来源提交、后端、工具链、FFmpeg 摘要、测试结果、复建命令及固定到完整提交的许可/源码/重链接链接。来源与许可记录必须严格对应 SIRENA-Core 仓库、完整提交、Tag 短提交、大小和摘要；历史 PorisRora 记录仅供旧版本回退，不能为新库背书。
 
 ## 启动与存档
 
@@ -23,43 +39,30 @@ Tyranor-Next 维护者可从 Emberfall 源码在本地导出接入材料。运�
 
 宿主可在替换 Emberfall 存档前调用 `SystemNnnHost.canReplaceSaveSnapshot` 校验解包后的受管文件。校验只读取内容，覆盖输入日志顺序、存档文本和原生快照结构。游戏脚本和资源的一致性在实际读档时核对。仅含有效全局进度的备份可恢复到没有剧情档和流程图检查点的目录。迁移旧私有全局进度优先选择有效主档及与它匹配的扩展。
 
-## 重新导出与重建
+## 构建与更新
 
-在 Emberfall 的 Git 工作区保留与播放器 Manifest 版本对应的签名 APK 及 FFmpeg 源码包，使用独立播放器构建所用的 Android SDK 和 JDK 17。脚本会自动探测 macOS/Linux 的 SDK、build-tools（优先 36.0.0）与 `android-36`；Windows 仍按原布局探测，也可用 `JAVA_HOME`/`ANDROID_SDK_ROOT` 指定。
-
-```powershell
-python platform/android/package_tyn.py
-python platform/android/package_tyn.py --layout single
-python platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
-```
-
-macOS/Linux：
+正式流程不再对播放器 APK 签名，也不再从 APK 提取运行库。本地从 Emberfall 源码复建单库：
 
 ```sh
-python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
+python3 platform/android/build_runtime.py --native cxx --dist dist
+python3 platform/android/verify_runtime.py --library dist/libsystemnnn.so
+python3 platform/android/verify_runtime.py --dist dist --write-release --backend cxx
+python3 platform/android/verify_runtime.py --dist dist --verify-dist
 ```
 
-第一条命令从正式分离 APK 导出 `split-so`，第二条从 `*-single-arm64.apk` 导出 `single-so`；`--apk` 可直接指定某次签名的 Rust APK。每套都在 `build/tyranor/` 生成同名的 `SystemNNN-Emberfall-<版本>-<布局>-so-tyn-integration` 目录及 ZIP。导出会验证 APK 的签名和版本、编译 Java 副本并检查 JNI 符号。旧 APK 若未内嵌 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成后再打包。
+- 首发候选后端为 C++ baseline（`--native cxx`），静态 FFmpeg 8.1.3、`arm64-v8a`、API 26；Rust/wgpu 候选使用 Rust 1.96.0、`cargo-ndk` 4.1.2 单独验收，不混入首发 Release。
+- 交付物为已 Strip 的 `dist/libsystemnnn.so`；未 Strip 库留在 `build/native-runtime/<backend>-arm64-static/` 供排障，不进入发行附件。
+- 更新单库时：
 
-从随包源码重建时，将 `third_party/ffmpeg/ffmpeg-8.1.3-source.tar.gz` 复制到 `source/build/tyranor/`，再从 `source/` 运行 `python platform/android/build_player.py` 构建分离版。加上 `--movie-codec-linkage static` 构建单库版。使用 Rust 和 wgpu 时需要 Rust 1.96.0、cargo-ndk 4.1.2 与 Android NDK r28。分离版和单库版均可加上 `--native rust`。
+1. 维护者在 Emberfall 手动运行 `native-runtime.yml`，先以 `publish=false` 试跑，确认构建/复核通过后再以 `publish=true` 正式发布，核对 Release 的完整目标提交与三项附件。
+2. 在 TYN 更新 `gradle/systemnnn.properties` 的 `release` 与 `libsystemnnn.so` 两行版本锁，并同步 `engine/src/main/assets/licenses/systemnnn/` 来源、许可记录与 `tools/check-systemnnn-runtime.py` 校验。
+3. 运行 `./gradlew fetchSystemNnnRuntime --no-daemon` 及 `./gradlew :app:verifyEngineIntegration testDebugUnitTest --no-daemon`，再执行来源、APK 与设备验收。JNI 契约未变化时无需改 Java 或 Gradle 任务。
 
-```sh
-python3 platform/android/build_player.py --native rust --movie-codec-linkage static
-python3 platform/android/package_tyn.py --layout single --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-single-arm64.apk
-```
-
-导出包用于核对 JNI 和依赖。更新已接入的 TYN 时保留宿主的启动、存档和运行库加载逻辑，按宿主规范登记可公开复建的源码版本和运行库校验值。[Android 构建说明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/platform/android/BUILDING.md)
-
-Rust 依赖许可清单由 `platform/android/gen_rust_licenses.py` 依据 `Cargo.lock`/`cargo metadata` 与本地 cargo registry 源生成，构建时自动写入 APK 的 `assets/licenses/rust-licenses.txt`。需要单独再生成时：
-
-```sh
-python3 platform/android/gen_rust_licenses.py --output build/tyranor/rust-licenses.txt
-python3 platform/android/gen_rust_licenses.py --update-notices THIRD_PARTY_NOTICES.md
-```
+`platform/android/package_tyn.py` 从已签名 APK 导出旧接入材料的方式仅保留为历史本地调试，不再属于正式流程。Rust 依赖许可清单由 `platform/android/gen_rust_licenses.py` 依据 `Cargo.lock`/`cargo metadata` 与本地 cargo registry 源生成；默认 C++ 单库不链接 Rust crate，声明见 `THIRD_PARTY_NOTICES.md`。
 
 ## 用修改过的 FFmpeg 重新链接单库
 
-在 Emberfall 源码仓库根目录用 Linux 或 WSL 运行以下命令。使用本地导出包时，先进入其中的 `source/` 并按上一节放置源码归档。将 `SYSTEMNNN_NDK` 指向 NDK r28 的目录，并将 `ffmpeg_archive` 指向完整的 FFmpeg 源码压缩包。保留源码归档的顶层目录结构。 [原版 FFmpeg n8.1.3 源码](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n8.1.3)
+在 Emberfall 源码仓库根目录用 Linux、macOS 或 WSL 运行以下命令，将 `SYSTEMNNN_NDK` 指向 NDK r28，`ffmpeg_archive` 指向完整的 FFmpeg 源码压缩包并保留顶层目录结构。 [原版 FFmpeg n8.1.3 源码](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n8.1.3)
 
 ```bash
 ffmpeg_archive="$PWD/build/tyranor/ffmpeg-8.1.3-source.tar.gz"
@@ -72,4 +75,4 @@ cmake -S platform/android/player -B "$relink_dir/player" \
 cmake --build "$relink_dir/player" --parallel 6 --target systemnnn
 ```
 
-用 `$relink_dir/player/libsystemnnn.so` 替换宿主接入目录中的单库，再由宿主构建。FFmpeg 许可证随包附在 `overlay/engine/src/main/assets/licenses/systemnnn/ffmpeg-lgpl-2.1.txt`。 [第三方声明](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)
+产物 `$relink_dir/player/libsystemnnn.so` 需用 NDK `llvm-objcopy --strip-unneeded` 处理后用于本地验证；正式接入或发版须重新经过 `native-runtime.yml` 构建、复核并更新锁文件、来源与许可记录。FFmpeg 许可证为 [LGPL 2.1 或更高版本](https://github.com/FFmpeg/FFmpeg/blob/n8.1.3/COPYING.LGPLv2.1)，第三方声明见[THIRD_PARTY_NOTICES.md](https://github.com/SIRENA-Core/SystemNNN-Emberfall/blob/main/THIRD_PARTY_NOTICES.md)。

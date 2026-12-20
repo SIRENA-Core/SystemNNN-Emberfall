@@ -3,6 +3,7 @@
 /*
 !/.gitignore
 !/.gitattributes
+!/.github/
 !/README.md
 !/THIRD_PARTY_NOTICES.md
 !/LICENSE

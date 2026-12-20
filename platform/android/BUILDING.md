@@ -1,103 +1,110 @@
 # 构建与 TYN 接入
 
-以下命令均在仓库根目录执行。
+以下命令均在仓库根目录执行。TYN 内置 SystemNNN 的正式输入是 GitHub Release 的 ARM64 单库 `libsystemnnn.so`，不再从签名 APK 提取运行库；本地播放器 APK 仅用于独立运行与调试。
 
-## Android APK
+## 一、单库发行（正式 TYN 输入）
 
 ### 前置依赖
 
 - Python 3.9 或以上。
-- JDK 17（`java`、`javac`、`keytool` 可用，或设置 `JAVA_HOME`）。
-- Android SDK Platform 36 与 Build-Tools 36.0.0；脚本优先使用 36.0.0，缺失时回退到已安装的最高 build-tools 版本，`android.jar` 优先 android-36，缺失时回退到最高平台。
-- Android NDK r28（Git 工作区为 28.0.13004108）。
-- `curl`（下载 FFmpeg 源码）。
-- C++ 基线构建另需 CMake 3.22 或以上；Rust 链路另需 Rust 1.96.0（由 `rust-toolchain.toml` 固定）、`cargo-ndk` 4.1.2 与 `aarch64-linux-android` target（`rustup target add aarch64-linux-android`）。
-
-Rust 链路不需要 WSL；macOS/Linux 原生构建与 Windows/WSL 构建共用同一套脚本。新链路（Rust cdylib）验收前，Windows/WSL 发布链路保持可用。
+- Android NDK r28 修订 **28.0.13004108**（环境变量 `SYSTEMNNN_NDK` 可指定路径，默认探测 SDK 下的 NDK）。
+- CMake 3.22 或以上（C++ baseline）；`curl`、`make`（Linux/macOS 原生构建）。
+- Rust 候选（`--native rust`，非首发默认）：Rust 1.96.0（`rust-toolchain.toml` 固定）、`cargo-ndk` 4.1.2、`aarch64-linux-android` target（`rustup target add aarch64-linux-android`）。
+- 独立单库构建**不需要签名密钥、Java、APK 工具或播放器 Manifest**。
 
 ### 环境变量
 
-- `ANDROID_SDK_ROOT` 或 `ANDROID_HOME`：Android SDK 路径。未设置时 macOS 探测 `~/Library/Android/sdk`，Linux 探测 `~/Android/Sdk`、`~/Android/sdk` 与 `/usr/lib/android-sdk`。
-- `JAVA_HOME`：JDK 17 路径。未设置时使用 PATH 中的 `java`/`javac`/`keytool`（Windows 另可回退 `%LOCALAPPDATA%/CodexTools/SystemNNN-M` 的旧布局）。
-- `SYSTEMNNN_NDK`：NDK r28 路径；未设置时使用 SDK 下最新的 28.x（其次 27.x）NDK。
-- `EMBERFALL_SIGN_STORE`：签名密钥库路径；`EMBERFALL_SIGN_PASSWORD`：密钥口令（首次构建自动生成调试 PKCS12，文件与目录权限 0600/0700）；`EMBERFALL_SIGN_ALIAS`：密钥别名（默认 `emberfall`，兼容旧别名 `emberfall-debug`）。未指定密钥库时，macOS/Linux 使用 `~/.config/emberfall/debug-signing/emberfall-debug.p12`，Windows 使用 `%LOCALAPPDATA%/CodexTools/SystemNNN-M/debug-signing/emberfall-debug.p12`。
-- `EMBERFALL_MOVIE_CODEC_ROOT`：Rust 构建时由脚本自动指向本次 FFmpeg 构建目录；手工执行 `cargo ndk` 时需自行设置。
+- `ANDROID_SDK_ROOT` 或 `ANDROID_HOME`：Android SDK 路径；未设置时 macOS 探测 `~/Library/Android/sdk`，Linux 探测 `~/Android/Sdk`、`~/Android/sdk`、`/usr/lib/android-sdk`。
+- `SYSTEMNNN_NDK`：NDK r28 路径；未设置时优先使用 SDK 下修订 `28.0.13004108`。
+- `GITHUB_SHA` 或 `--commit`：写入 `runtime.md` 的完整 40 位来源提交；本地默认取 `git rev-parse HEAD`。
 
-### macOS / Linux 原生构建
+### 构建与验证
 
 ```sh
-export ANDROID_SDK_ROOT="$HOME/Library/Android/sdk"   # Linux 按实际路径
-export JAVA_HOME="$(/usr/libexec/java_home -v 17)"    # Linux 直接用 JDK 17 路径
+# 独立单库（固定静态 FFmpeg 8.1.3，输出 dist/libsystemnnn.so）
+python3 platform/android/build_runtime.py --native cxx --dist dist
+
+# ELF/JNI/依赖校验；生成 SHA256SUMS 与 runtime.md（在最终产物上写入）
+python3 platform/android/verify_runtime.py --library dist/libsystemnnn.so
+python3 platform/android/verify_runtime.py --dist dist --write-release --backend cxx \
+  --test-result "verify_runtime.py self-test (14 cases): PASS"
+python3 platform/android/verify_runtime.py --dist dist --verify-dist
+
+# 验证器正/负向自测（需要 dist/libsystemnnn.so 与 NDK）
+python3 platform/android/verify/test_verify_runtime.py -v
+```
+
+- `build_runtime.py` 的 `--native` 必填（`cxx` 或 `rust`），单库固定静态链接 FFmpeg；`dist/` 只写已 Strip 的 `libsystemnnn.so`，未 Strip 库留在 `build/native-runtime/<backend>-arm64-static/libsystemnnn.so` 供排障。
+- 构建信息写在 `build/native-runtime/<backend>-arm64-static/build-info.json`，不进入 `dist/`。
+- FFmpeg 源码首次下载后校验固定 SHA-256 `09f990289327d3ebfedf4fc15cae3f884a65dab7a5aac7bbb5b01ff83900efd9`；缓存目录 `build/tyranor/movie-codec-arm64/<sha256>/` 的 key 覆盖源码摘要、`build_movie_codec.sh` 内容摘要、NDK 路径与修订、ABI、API、链接模式与后端。
+- 宿主与 JVM 回归：
+
+```sh
+cmake -S platform/scene -B build/scene-host -DCMAKE_BUILD_TYPE=Release
+cmake --build build/scene-host --parallel 4
+ctest --test-dir build/scene-host --output-on-failure
+cargo test --locked
+```
+
+### GitHub Actions 发布
+
+- 工作流：[.github/workflows/native-runtime.yml](../.github/workflows/native-runtime.yml)，仅手动 `workflow_dispatch`，输入布尔 `publish`（默认 `false`），仅 `main` 分支可发布。
+- 构建任务只读、固定 NDK 修订，执行宿主测试（`platform/scene` ctest，含 `emberfall-android-jvm`）、独立单库构建、验证器自测与 `--write-release`，只上传 `libsystemnnn.so`、`SHA256SUMS`、`runtime.md` 三项临时 Artifact。
+- 独立复核任务重新下载 Artifact，在无构建树目录运行 `verify_runtime.py --dist downloaded --verify-dist`，不重新编译替换待发布文件。
+- 发布任务依赖全部检查成功、限定 `inputs.publish == true` 且 `refs/heads/main`、使用 `release` 环境并仅在该任务获得 `contents: write`；Tag 为 `native-arm64-${GITHUB_SHA:0:7}-${GITHUB_RUN_NUMBER}`，创建 Release 前检查 Tag 与 Release 是否已存在，存在即拒绝覆盖；使用完整 `GITHUB_SHA` 作为目标提交并以 `runtime.md` 作为说明。
+- Release 附件白名单固定为 `libsystemnnn.so`、`SHA256SUMS`、`runtime.md`，下载地址：`https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/download/{release}/libsystemnnn.so`。
+- 首次先以 `publish=false` 试跑（不产生 Tag/Release），确认结果后再正式发布并匿名重新下载核对摘要。
+- `runtime.md` 记录完整提交、版本、后端、工具链、FFmpeg 摘要与缓存 key、库大小/摘要、测试结果、复建命令，以及固定到完整提交的源码、LICENSE、THIRD_PARTY_NOTICES、FFmpeg 源码与 LGPL 许可、构建脚本、静态重链接说明和第三方许可链接；发布前检查这些文件存在且 runtime.md 不泄漏本机路径。
+
+## 二、本地播放器 APK（独立运行 / 调试）
+
+本地播放器 APK 仍支持 macOS/Linux 与 Windows/WSL，用于独立播放器验证与历史发行，不是 TYN 内置运行库的正式来源。
+
+### 前置依赖
+
+- Python 3.9+、JDK 17（`java`、`javac`、`keytool` 可用或设置 `JAVA_HOME`）。
+- Android SDK Platform 36 与 Build-Tools 36.0.0（缺失时回退最高版本）、`android.jar` 优先 android-36。
+- Android NDK r28（`SYSTEMNNN_NDK` 可覆盖）、CMake 3.22+、`curl`；Rust APK 另需 Rust 1.96.0、`cargo-ndk` 4.1.2 与 `aarch64-linux-android`。
+
+### 签名变量
+
+- `EMBERFALL_SIGN_STORE` / `EMBERFALL_SIGN_PASSWORD` / `EMBERFALL_SIGN_ALIAS`：仅本地播放器 APK 使用。未指定密钥库时使用 `~/.config/emberfall/debug-signing/emberfall-debug.p12`（Windows 使用 `%LOCALAPPDATA%/CodexTools/SystemNNN-M/debug-signing/`）；首次构建自动生成调试 PKCS12，权限 0600/0700。独立单库脚本不读取这些变量。
+
+### macOS / Linux
+
+```sh
 export EMBERFALL_SIGN_PASSWORD='<本地口令>'
 
-# C++ 基线（默认 shared FFmpeg，输出 build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk）
-python3 platform/android/build_player.py
-
-# Rust 胶水层 + wgpu 呈现（cargo-ndk 产 libsystemnnn.so，输出 ...-rust-arm64.apk）
-python3 platform/android/build_player.py --native rust
-
-# 单库布局，FFmpeg 静态链接进 libsystemnnn.so
+python3 platform/android/build_player.py                      # C++ 基线（默认 shared FFmpeg）
+python3 platform/android/build_player.py --native rust        # Rust 胶水层 + wgpu
 python3 platform/android/build_player.py --movie-codec-linkage static
 python3 platform/android/build_player.py --native rust --movie-codec-linkage static
-
-# 自定义 APK 输出路径
 python3 platform/android/build_player.py --native rust --output build/tyranor/Emberfall-local-arm64.apk
 ```
 
-`--native rust` 默认使用 FFmpeg 共享库。加上 `--movie-codec-linkage static` 生成 `...-rust-single-arm64.apk`，与分离版使用不同的原生构建目录。脚本对 Rust cdylib 执行 `llvm-objcopy --strip-unneeded`，APK 校验包含 `apksigner verify` 与 `zipalign -c -P 16 4`。
+### Windows / WSL
 
-### Windows / WSL 构建
-
-在 Windows 的仓库根目录构建 Android APK。需要 Python 3.9 或以上、JDK 17、Android SDK Platform 36、Build Tools 36.0.0 和 `curl.exe`。WSL 中需要 CMake、GNU Make、`flock`（util-linux）和 Linux 版 Android NDK r28。按安装位置填写以下路径。
+需要 Python 3.9+、JDK 17、Android SDK Platform 36、Build-Tools 36.0.0、`curl.exe`；WSL 中需要 CMake、GNU Make、`flock` 与 Linux 版 Android NDK r28。
 
 ```powershell
-$env:JAVA_HOME = 'C:\Java\jdk-17'
-$env:ANDROID_SDK_ROOT = 'C:\Android\Sdk'
-$env:SYSTEMNNN_NDK = '/opt/android-ndk-r28'
-$env:EMBERFALL_SIGN_PASSWORD = '<本地口令>'
+$env = @{ JAVA_HOME='C:\Java\jdk-17'; ANDROID_SDK_ROOT='C:\Android\Sdk'; SYSTEMNNN_NDK='/opt/android-ndk-r28'; EMBERFALL_SIGN_PASSWORD='<本地口令>' }
 python platform/android/build_player.py
 ```
 
-脚本默认使用 Ubuntu WSL 发行版，可通过 `SYSTEMNNN_WSL_DISTRO` 指定其他发行版。首次构建会下载 FFmpeg 源码并交叉编译。默认输出为 `build/tyranor/SystemNNN-Emberfall-0.9.1-arm64.apk`。加上 `--movie-codec-linkage static` 可在本地生成供提取单个 `.so` 使用的 `build/tyranor/SystemNNN-Emberfall-0.9.1-single-arm64.apk`。构建脚本使用本地调试密钥，覆盖安装要求新旧 APK 证书一致。`--native rust` 需要非 Windows 宿主的 cargo-ndk 工具链。
-
 ### FFmpeg 本地编译与校验
 
-`build_player.py` 首次构建会下载 `ffmpeg-8.1.3-source.tar.gz` 并校验固定 sha256（`09f990289327d3ebfedf4fc15cae3f884a65dab7a5aac7bbb5b01ff83900efd9`），不匹配即拒绝使用。缓存的源码树解压完整后才发布，中断的旧树移入同级的 `source-previous.*`。手工重建五个共享库：
+`build_runtime.py`（`build_player.py` 共用）下载 `ffmpeg-8.1.3-source.tar.gz` 并校验固定 SHA-256，按缓存 key 构建 static 或 shared 前缀；`build_movie_codec.sh` 保持选项与锁定文件不变。手工重建示例：
 
 ```sh
 bash platform/android/build_movie_codec.sh \
   build/tyranor/ffmpeg-8.1.3-source.tar.gz \
-  "$SYSTEMNNN_NDK" \
-  build/tyranor/movie-codec-arm64/8.1.3 \
-  shared
+  "${SYSTEMNNN_NDK:-$HOME/Library/Android/sdk/ndk/28.0.13004108}" \
+  build/tyranor/movie-codec-manual/8.1.3-static \
+  static
 ```
 
-脚本在 macOS/Linux 上自动选择 NDK 的 `prebuilt/darwin-x86_64` 或 `linux-x86_64` LLVM 工具链，并用 mkdir/Python fcntl 锁替代 `flock` 硬依赖。
+脚本在 macOS/Linux 自动选择 NDK 的 Darwin/Linux LLVM 工具链，并用 mkdir/Python fcntl 锁替代 `flock` 硬依赖。
 
-### 回归测试与 TYN 导出
+## 三、TYN 内置接入
 
-```sh
-cargo test --locked
-
-# 主机 C++ 测试（Linux、WSL 或 macOS）
-cmake -S platform/scene -B build/scene-host-debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/scene-host-debug --parallel 4
-(cd build/scene-host-debug && ctest --output-on-failure)
-
-python3 platform/android/package_tyn.py --layout split --apk build/tyranor/SystemNNN-Emberfall-0.9.1-rust-arm64.apk
-```
-
-`package_tyn.py` 现在复用 `build_player.py` 的 SDK/JDK/build-tools 探测，`--apk` 可指定任意已签名 ARM64 APK；`--layout split` 校验 `lib/` 恰为 `libsystemnnn.so` + 五个 FFmpeg 共享库，`--layout single` 校验单库。导出包内 `source/` 包含 Rust 工作区（`Cargo.toml`、`Cargo.lock`、`crates/`、`.cargo/`、`rust-toolchain.toml`、`deny.toml`）与 `docs/`。旧 APK 若不含 `assets/licenses/rust-licenses.txt`，导出时会从当前 `Cargo.lock` 重新生成。
-
-单独构建核心库与探针的命令和公开头文件见 [核心说明](../../core/README.md)。
-
-## 从源码接入 TYN
-
-维护者可按[接入说明](tyn/README.md)将宿主与运行库合入 TYN 的 `:engine`，再合并游戏识别、启动和存档入口。接入包保留原 Java 包名与 JNI 约定。更新后的独立 APK 打开原游戏目录时，会将本应用的旧私有存档复制到游戏的 `sav`，供有该目录读写权限的内置版使用；TYN 本身不能直接读取另一个应用的私有目录。
-
-```powershell
-python platform/android/package_tyn.py --layout split
-python platform/android/package_tyn.py --layout single
-```
-
-先构建对应布局的 APK，再执行本地导出（macOS/Linux 将 `python` 换成 `python3`）。输出包含宿主源码、配置合并片段、引擎构建源码、Rust 工作区源码及 FFmpeg 源码。
+TYN 保留 `SystemNnnAdapter`、`SystemNnnHost`、`PlayerActivity`、`:systemnnn` 进程、存档与启动协议，只消费本仓库 Release 的 ARM64 单库；具体契约、版本锁与更新/回退步骤见[TYN 内置接入说明](tyn/README.md)。历史 `platform/android/package_tyn.py` 从已签名 APK 导出材料的方式仅保留为本地调试/历史回退，不再属于正式接入流程。

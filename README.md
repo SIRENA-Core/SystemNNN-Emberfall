@@ -6,7 +6,7 @@
 
 在 Android 上运行使用 SystemNNN 制作的视觉小说。安装一个 APK，即可直接打开游戏，或把它作为 Tyranor-Next（TYN）的第三方模块从游戏库启动。
 
-**Android 8.0 及以上 · ARM64**　[下载已发布的 APK](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/latest) · [播放器说明](platform/android/README.md) · [从源码构建](platform/android/BUILDING.md)
+**Android 8.0 及以上 · ARM64**　[下载 0.9.1 播放器 APK](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/tag/v0.9.1) · [播放器说明](platform/android/README.md) · [从源码构建](platform/android/BUILDING.md)
 
 本页介绍 **0.9.1** 的源码功能。下载时请核对发布页上的版本号。[0.8.1 安装包](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/tag/v0.8.1) 不包含下文的限帧设置和实时 FPS 面板。
 
@@ -63,9 +63,9 @@
 
 ## 构建与接入
 
-默认构建使用 C++。在 Linux 或 macOS 上构建 GPU 版时传入 `--native rust`，由 wgpu 合成场景、对白和转场。设备能力不足或遇到不支持的绘制操作时，播放器会回退到软件渲染。
+TYN 内置 SystemNNN 引擎使用本仓库 GitHub Release 发布的 ARM64 单库 `libsystemnnn.so`（静态 FFmpeg、`arm64-v8a`、API 26）。维护者通过 [Native single-library runtime 工作流](.github/workflows/native-runtime.yml) 手动构建、验证并按需发布，附件固定为 `libsystemnnn.so`、`SHA256SUMS` 与 `runtime.md`；TYN 在 Gradle 构建时按固定版本下载并校验。过程与验证记录见[单库发行实施记录](docs/native-runtime-release.md)与 [TYN 内置接入](platform/android/tyn/README.md)。官方 TYN 接入不再从签名 APK 提取运行库。
 
-[Android 构建说明](platform/android/BUILDING.md) · [TYN 内置接入](platform/android/tyn/README.md) · [Rust/wgpu 改造方案](docs/rust-wgpu-migration-plan.md) · [阶段报告](docs/phase-reports/)
+本地播放器与调试 APK 仍由 `platform/android/build_player.py` 构建：默认 C++，Linux/macOS 上传入 `--native rust` 构建 wgpu GPU 版（设备不支持时回退软件渲染）。构建、验证及 Rust/wgpu 改造资料见 [Android 构建说明](platform/android/BUILDING.md) · [Rust/wgpu 改造方案](docs/rust-wgpu-migration-plan.md) · [阶段报告](docs/phase-reports/)。
 
 ## 来源与许可
 
