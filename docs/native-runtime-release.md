@@ -2,7 +2,7 @@
 
 - 日期：2026-12-20
 - 方案：单库发行与 TYN 独立拉取，方案 A（独立复制 Fetch 任务）
-- 状态：P0–P2 完成；P3 工作流/文档已实施，待 CI 试跑与正式发布；P4–P7 待实施
+- 状态：P0–P3 完成；P4–P7 待实施
 
 各阶段按实施顺序追加记录。单库发行以 `SIRENA-Core/SystemNNN-Emberfall` Release 的 `libsystemnnn.so` 为交付物，TYN 按 `gradle/systemnnn.properties` 固定版本下载并校验。
 
@@ -118,3 +118,20 @@ python3 tools/check-systemnnn-runtime.py
   - `--dist dist --write-release --backend cxx`：生成 SHA256SUMS 与 runtime.md，`verify-dist` PASS；本地记录工具链 Clang 19.0.0 / LLD 19.0.0 / CMake 4.3.4、NDK 28.0.13004108、缓存 key `e16d5256…4f858d`。本地 `dist` 仅作验证产物（未入库），正式 Release 的 runtime.md 由 P3 工作流在发布 commit 上重新生成。
   - 负向自测 `python3 platform/android/verify/test_verify_runtime.py -v`：**14/14 通过**，覆盖错误 ABI、截断损坏库、缺必需 JNI、二进制内未声明 `Java_com_tyranor_*`、动态 `libavcodec.so`/`libc++_shared.so`/`libSDL2.so`/未声明依赖夹具、篡改 SHA256SUMS、dist 多余文件/符号链接、runtime.md 本机路径泄漏、build-info 往返、Rust 候选 dist。
 - 未验证项：GitHub Release 实际上传/匿名下载与 CI 工作流（P3）；视频、手动存读档、快照校验与 Release R8 设备回归（P7）。
+
+## P3 · Emberfall 手动 CI/CD
+
+- 新增 `.github/workflows/native-runtime.yml`（并在 `.gitignore` 顶层白名单放行 `/.github/`）：
+  - 仅 `workflow_dispatch`，布尔 `publish` 默认 `false`；顶层与构建/复核任务只读，`publish` 任务限定 `inputs.publish == true && refs/heads/main`、使用 `release` 环境并仅该任务获得 `contents: write`。
+  - 构建任务固定 NDK `28.0.13004108`/`BACKEND=cxx`，安装 CMake/JDK 17/Android platform，执行 `platform/scene` CTest（排除依赖私有游戏样本的 `emberfall-android-jvm`）与配置审计、`build_runtime.py --native cxx --dist dist`、验证器自测、`verify_runtime.py --write-release`，校验三项白名单后仅上传 `libsystemnnn.so`、`SHA256SUMS`、`runtime.md` 临时 Artifact。
+  - 独立 `verify` 任务重新下载 Artifact，在无构建树目录执行白名单检查与 `verify_runtime.py --dist downloaded --verify-dist`，不重新编译或替换待发布文件。
+  - `publish` 任务重新校验下载产物，先检查 Tag 与 Release 均不存在（存在即拒绝覆盖），以完整 `GITHUB_SHA` 为目标提交创建 Release，附件为三项白名单，`runtime.md` 同时作为说明。
+- 文档同步：README 改为指向 0.9.1 播放器 APK，并说明 TYN 正式接入使用单库 Release；`BUILDING.md` 增加单库构建/验证/CI 发布流程并把播放器 APK 定位为本地调试入口；`platform/android/tyn/README.md` 改为单库消费契约与构建更新流程，撤下 APK 签名与提取步骤（`package_tyn.py` 标注为历史本地调试）。本地 `platform/scene` CTest 22/22 通过（`emberfall-android-jvm` 需私有游戏样本，计入本地/设备验收）。
+- 试跑（`publish=false`）：
+  - 首次运行 `50648565700` 因宿主测试包含需私有样本的 `emberfall-android-jvm` 而取消；修正为 `ctest -E emberfall-android-jvm` 并推送 `810a494`。
+  - 第二次运行 [50648841488](https://github.com/SIRENA-Core/SystemNNN-Emberfall/actions/runs/50648841488)：build/verify 成功、publish 跳过；`gh release list`/`git ls-remote --tags` 确认未创建该 Tag/Release。
+- 正式发布（`publish=true`）：
+  - 运行 [50649402042](https://github.com/SIRENA-Core/SystemNNN-Emberfall/actions/runs/50649402042)：build/verify/publish 全部成功，commit `810a494b52de5034072fa41afcb49d3c56300a06`。
+  - Tag/Release：[native-arm64-810a494-3](https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/tag/native-arm64-810a494-3)（目标完整提交 `810a494b52de5034072fa41afcb49d3c56300a06`，非 draft/非 prerelease）；附件恰好 3 项：`libsystemnnn.so`（5,999,608 B）、`SHA256SUMS`（82 B）、`runtime.md`（5,327 B）。
+  - 匿名下载 `https://github.com/SIRENA-Core/SystemNNN-Emberfall/releases/download/native-arm64-810a494-3/libsystemnnn.so`：SHA-256 `213c610f5bd0036b8f048801afcb5bd92377bd12b566106e1816b8272ce6cec0`，与 `SHA256SUMS` 及 `runtime.md` 的 `Library-SHA256` 一致；`runtime.md` 记录 `Source-Commit: 810a494b52de5034072fa41afcb49d3c56300a06`、`Version: 0.9.1`、`Backend: cxx`、`Toolchain-CMake: 3.31.6`。
+- 未验证项：TYN 按锁拉取/打包/运行时缓存与设备回归（P4–P7）。
