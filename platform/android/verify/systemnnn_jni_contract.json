@@ -1,0 +1,1793 @@
+{
+  "schema": 1,
+  "package": "com.tyranor.runtime.systemnnn",
+  "host_baseline": "TyranorNext 813d296e (1.85)",
+  "library_baseline": "SystemNNN-Emberfall fe8dc83 (0.9.1)",
+  "classes": {
+    "NativeGame": {
+      "fields_tyn": [
+        {
+          "name": "loaded",
+          "type": "boolean",
+          "descriptor": "Z"
+        },
+        {
+          "name": "RUNNING",
+          "type": "int",
+          "descriptor": "I",
+          "value": "0"
+        },
+        {
+          "name": "DRAW",
+          "type": "int",
+          "descriptor": "I",
+          "value": "1"
+        },
+        {
+          "name": "OVERLAP",
+          "type": "int",
+          "descriptor": "I",
+          "value": "2"
+        },
+        {
+          "name": "DIALOGUE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "3"
+        },
+        {
+          "name": "CHOICE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "4"
+        },
+        {
+          "name": "END",
+          "type": "int",
+          "descriptor": "I",
+          "value": "5"
+        },
+        {
+          "name": "TITLE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "6"
+        },
+        {
+          "name": "MOVIE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "7"
+        },
+        {
+          "name": "PLACE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "8"
+        },
+        {
+          "name": "MODAL",
+          "type": "int",
+          "descriptor": "I",
+          "value": "9"
+        },
+        {
+          "name": "NATIVE_PANEL",
+          "type": "int",
+          "descriptor": "I",
+          "value": "10"
+        },
+        {
+          "name": "META_SIZE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "18"
+        },
+        {
+          "name": "CLOCK_DATE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "7"
+        },
+        {
+          "name": "CLOCK_MILLISECONDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "8"
+        },
+        {
+          "name": "SCRIPT_CURSOR",
+          "type": "int",
+          "descriptor": "I",
+          "value": "9"
+        },
+        {
+          "name": "DRAW_MESSAGE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "10"
+        },
+        {
+          "name": "TITLE_BACKGROUND_ENDED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "11"
+        },
+        {
+          "name": "PACED_MS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "12"
+        },
+        {
+          "name": "FILM_SKIP_ENABLED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "13"
+        },
+        {
+          "name": "SCRIPT_MOUSE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "14"
+        },
+        {
+          "name": "TICK_EXECUTED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "15"
+        },
+        {
+          "name": "NATIVE_PANEL_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "16"
+        },
+        {
+          "name": "NATIVE_PANEL_SAVABLE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17"
+        },
+        {
+          "name": "SELECT_PLACE_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "22"
+        },
+        {
+          "name": "SELECT_PLACE2_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "35"
+        },
+        {
+          "name": "SYSTEM_VARIABLES",
+          "type": "int",
+          "descriptor": "I",
+          "value": "1000"
+        },
+        {
+          "name": "SCRIPT_PROGRESS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "2048"
+        },
+        {
+          "name": "LEGACY_OPTIONAL_PROGRESS_WORDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17408"
+        },
+        {
+          "name": "OPTIONAL_PROGRESS_WORDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17416"
+        }
+      ],
+      "fields_emberfall": [
+        {
+          "name": "RUNNING",
+          "type": "int",
+          "descriptor": "I",
+          "value": "0"
+        },
+        {
+          "name": "DRAW",
+          "type": "int",
+          "descriptor": "I",
+          "value": "1"
+        },
+        {
+          "name": "OVERLAP",
+          "type": "int",
+          "descriptor": "I",
+          "value": "2"
+        },
+        {
+          "name": "DIALOGUE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "3"
+        },
+        {
+          "name": "CHOICE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "4"
+        },
+        {
+          "name": "END",
+          "type": "int",
+          "descriptor": "I",
+          "value": "5"
+        },
+        {
+          "name": "TITLE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "6"
+        },
+        {
+          "name": "MOVIE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "7"
+        },
+        {
+          "name": "PLACE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "8"
+        },
+        {
+          "name": "MODAL",
+          "type": "int",
+          "descriptor": "I",
+          "value": "9"
+        },
+        {
+          "name": "NATIVE_PANEL",
+          "type": "int",
+          "descriptor": "I",
+          "value": "10"
+        },
+        {
+          "name": "META_SIZE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "18"
+        },
+        {
+          "name": "CLOCK_DATE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "7"
+        },
+        {
+          "name": "CLOCK_MILLISECONDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "8"
+        },
+        {
+          "name": "SCRIPT_CURSOR",
+          "type": "int",
+          "descriptor": "I",
+          "value": "9"
+        },
+        {
+          "name": "DRAW_MESSAGE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "10"
+        },
+        {
+          "name": "TITLE_BACKGROUND_ENDED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "11"
+        },
+        {
+          "name": "PACED_MS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "12"
+        },
+        {
+          "name": "FILM_SKIP_ENABLED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "13"
+        },
+        {
+          "name": "SCRIPT_MOUSE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "14"
+        },
+        {
+          "name": "TICK_EXECUTED",
+          "type": "int",
+          "descriptor": "I",
+          "value": "15"
+        },
+        {
+          "name": "NATIVE_PANEL_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "16"
+        },
+        {
+          "name": "NATIVE_PANEL_SAVABLE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17"
+        },
+        {
+          "name": "SELECT_PLACE_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "22"
+        },
+        {
+          "name": "SELECT_PLACE2_MODE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "35"
+        },
+        {
+          "name": "SYSTEM_VARIABLES",
+          "type": "int",
+          "descriptor": "I",
+          "value": "1000"
+        },
+        {
+          "name": "SCRIPT_PROGRESS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "2048"
+        },
+        {
+          "name": "LEGACY_OPTIONAL_PROGRESS_WORDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17408"
+        },
+        {
+          "name": "OPTIONAL_PROGRESS_WORDS",
+          "type": "int",
+          "descriptor": "I",
+          "value": "17416"
+        }
+      ],
+      "native_count": {
+        "tyn": 158,
+        "emberfall": 162
+      },
+      "native_methods": [
+        {
+          "name": "abortModal",
+          "descriptor": "(JILjava/lang/String;)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_abortModal",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "actModal",
+          "descriptor": "(JIII)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_actModal",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "advanceModal",
+          "descriptor": "(JII)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_advanceModal",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "advanceOpening",
+          "descriptor": "(JI)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_advanceOpening",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "appendPrefix",
+          "descriptor": "(J)[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_appendPrefix",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "audio",
+          "descriptor": "(JLjava/nio/ByteBuffer;I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_audio",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "autoReady",
+          "descriptor": "(JIZ)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_autoReady",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "auxiliaryState",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_auxiliaryState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "backlog",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_backlog",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "backlogJump",
+          "descriptor": "(JJ)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_backlogJump",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "backlogJumpIds",
+          "descriptor": "(J)[J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_backlogJumpIds",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "bindSurface",
+          "descriptor": "(JJ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_bindSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "captureBacklogJump",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_captureBacklogJump",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartGeometry",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_chartGeometry",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartProgress",
+          "descriptor": "(J)[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_chartProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartText",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_chartText",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "choiceInfo",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_choiceInfo",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "choiceMessages",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_choiceMessages",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "choiceTimedOut",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_choiceTimedOut",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "cloneContext",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_cloneContext",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "close",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_close",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "completeMiniGame",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_completeMiniGame",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "completeModal",
+          "descriptor": "(JIZI[[B)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_completeModal",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "computeGameWeekday",
+          "descriptor": "(III)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_computeGameWeekday",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "configMask",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_configMask",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "configureMenuBackground",
+          "descriptor": "(JI[B[BZ)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_configureMenuBackground",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "content",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_content",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "createSurface",
+          "descriptor": "(Landroid/view/Surface;)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_createSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "currentPcSystemSaveFormat",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_currentPcSystemSaveFormat",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "deactivateSurface",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_deactivateSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "debugSnapshot",
+          "descriptor": "(J)[Ljava/lang/Object;",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_debugSnapshot",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "dialogue",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_dialogue",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "dialogueProperties",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_dialogueProperties",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "dialogueVisuals",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_dialogueVisuals",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "displayParameters",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_displayParameters",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "expectedPlaneKey",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_expectedPlaneKey",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "exportPcSave",
+          "descriptor": "(J[III)[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_exportPcSave",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "forkContext",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_forkContext",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "frameInfo",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_frameInfo",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "galleryMusicVolume",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_galleryMusicVolume",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "galleryRevision",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_galleryRevision",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "gallerySprite",
+          "descriptor": "(J[B)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_gallerySprite",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "galleryState",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_galleryState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "galleryVariable",
+          "descriptor": "(J[B)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_galleryVariable",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "inheritMenuMusic",
+          "descriptor": "(JJ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_inheritMenuMusic",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "inspectPcSave",
+          "descriptor": "([BI)[Ljava/lang/Object;",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_inspectPcSave",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "inspectPcSaveGameDate",
+          "descriptor": "([BII)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_inspectPcSaveGameDate",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "inspectSaveSnapshot",
+          "descriptor": "(Ljava/nio/ByteBuffer;IIII[[B)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_inspectSaveSnapshot",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "isRead",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_isRead",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "keyedSprite",
+          "descriptor": "(J[B)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_keyedSprite",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "legacyChart",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_legacyChart",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "legacyChartDirectory",
+          "descriptor": "([B)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_legacyChartDirectory",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "legacyVolumeDefaults",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_legacyVolumeDefaults",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "markRead",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_markRead",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "menuMusic",
+          "descriptor": "(JIIIIZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_menuMusic",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "menuVariable",
+          "descriptor": "(J[B)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_menuVariable",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "mergeGallery",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_mergeGallery",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "messagePlaneToken",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_messagePlaneToken",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalInfo",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalInfo",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalLimits",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalLimits",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalRows",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalRows",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalSavable",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalSavable",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalText",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalText",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "modalView",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_modalView",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "movieGain",
+          "descriptor": "(J)F",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_movieGain",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "movieNumber",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_movieNumber",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "movieVolume",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_movieVolume",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "musicNumber",
+          "descriptor": "(J[B)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_musicNumber",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "musicWave",
+          "descriptor": "(J[F)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_musicWave",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "nativePanelInput",
+          "descriptor": "(JIIZZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_nativePanelInput",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "nativePanelMenu",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_nativePanelMenu",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "openModal",
+          "descriptor": "(JII)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_openModal",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "openReplay",
+          "descriptor": "([BIJ[B[II)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_openReplay",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "openWithOptions",
+          "descriptor": "([BIJZZ)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_openWithOptions",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "openingVariable",
+          "descriptor": "(J[B)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_openingVariable",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "optionalProgress",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_optionalProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "parameters",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_parameters",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "pauseGalleryMusic",
+          "descriptor": "(JZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_pauseGalleryMusic",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "pcSaveDateVariables",
+          "descriptor": "([B)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_pcSaveDateVariables",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "placeCharacters",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_placeCharacters",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "placeMode",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_placeMode",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "placeStates",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_placeStates",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "playButtonVoice",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_playButtonVoice",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "playConfigFeedback",
+          "descriptor": "(JIII)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_playConfigFeedback",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "playGalleryMusic",
+          "descriptor": "(J[BII)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_playGalleryMusic",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "playSettingsClick",
+          "descriptor": "(JIIIZZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_playSettingsClick",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "playSystemSe",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_playSystemSe",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "presentStoryFrame",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_presentStoryFrame",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "presentSurface",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_presentSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "presentedPlaneKey",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_presentedPlaneKey",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "pushMessagePlane",
+          "descriptor": "(JLandroid/graphics/Bitmap;[IZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_pushMessagePlane",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "pushStoryPlanes",
+          "descriptor": "(JLandroid/graphics/Bitmap;Landroid/graphics/Bitmap;[IZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_pushStoryPlanes",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "readState",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_readState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "releaseContext",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_releaseContext",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "releaseMessagePlane",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_releaseMessagePlane",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "releaseSurface",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_releaseSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "replaceGallery",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_replaceGallery",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "replayBacklogVoice",
+          "descriptor": "(J[B)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_replayBacklogVoice",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "requestAdvance",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_requestAdvance",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "requestFilmSkip",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_requestFilmSkip",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "resetFramePacing",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_resetFramePacing",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restartLoopScriptAudio",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restartLoopScriptAudio",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restartTitle",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restartTitle",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreBacklogJump",
+          "descriptor": "(JJI[I)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreBacklogJump",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreChartProgress",
+          "descriptor": "(J[B)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreChartProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreOptionalProgress",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreOptionalProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restorePcSave",
+          "descriptor": "(J[B[IJ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restorePcSave",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreReadState",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreReadState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreRuntimeText",
+          "descriptor": "(J[[B)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreRuntimeText",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "restoreSnapshot",
+          "descriptor": "(J[BIII[[B[IZZZ)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_restoreSnapshot",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "resumeNativePanel",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_resumeNativePanel",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "retainContext",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_retainContext",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "runtimeMode",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_runtimeMode",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "runtimeText",
+          "descriptor": "(J)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_runtimeText",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "saveLayoutConfig",
+          "descriptor": "([BZ)[Ljava/lang/Object;",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_saveLayoutConfig",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "saveSceneThumbnail",
+          "descriptor": "(JII)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_saveSceneThumbnail",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "saveSlotArt",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_saveSlotArt",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "saveThumbnail",
+          "descriptor": "(JII)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_saveThumbnail",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "scriptProgress",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_scriptProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "scriptRandomState",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_scriptRandomState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "seedLegacyReplayVariables",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_seedLegacyReplayVariables",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setAuxiliaryState",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setAuxiliaryState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setChartStorage",
+          "descriptor": "(J[B)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setChartStorage",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setCtrlSkip",
+          "descriptor": "(JZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setCtrlSkip",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setParameters",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setParameters",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setPcDisplayOptions",
+          "descriptor": "(JZI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setPcDisplayOptions",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setScriptProgress",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setScriptProgress",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setScriptRandomState",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setScriptRandomState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setSkip",
+          "descriptor": "(JZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setSkip",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setStoryVariable",
+          "descriptor": "(J[BI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setStoryVariable",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setSystemVariables",
+          "descriptor": "(J[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setSystemVariables",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setTextLength",
+          "descriptor": "(JII)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setTextLength",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setVolumes",
+          "descriptor": "(JIIII)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_setVolumes",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "settingsTextRates",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_settingsTextRates",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "sharedConfigSnapshot",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_sharedConfigSnapshot",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "skipActive",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_skipActive",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "skipEffective",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_skipEffective",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "snapshot",
+          "descriptor": "(J)[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_snapshot",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "statusOverlay",
+          "descriptor": "(JII)[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_statusOverlay",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "statusOverlays",
+          "descriptor": "(JI)[[[B",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_statusOverlays",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "stopGalleryMusic",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_stopGalleryMusic",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "stopScriptAudio",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_stopScriptAudio",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "storyExited",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_storyExited",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "storyModes",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_storyModes",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "suspendScriptAudio",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_suspendScriptAudio",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "systemMenuModes",
+          "descriptor": "(JJ)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_systemMenuModes",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "systemVariables",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_systemVariables",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "takeNativePanelMenu",
+          "descriptor": "(J)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_takeNativePanelMenu",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "takeScriptUiEvents",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_takeScriptUiEvents",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "textCharacters",
+          "descriptor": "(JI)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_textCharacters",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "textState",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_textState",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "tick",
+          "descriptor": "(JIIIZIZ[I)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_tick",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "tickStory",
+          "descriptor": "(JIIIZI[ILcom/tyranor/runtime/systemnnn/GameRunner;)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_tickStory",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "titleSprite",
+          "descriptor": "(J[B)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_titleSprite",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "trimReplayedBacklog",
+          "descriptor": "(JI)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_trimReplayedBacklog",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "usesXAudio2",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_usesXAudio2",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "validateChartFile",
+          "descriptor": "([B[B[B)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_validateChartFile",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "voiceRoleHeard",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_voiceRoleHeard",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "deferTickPresentation",
+          "descriptor": "(JZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_deferTickPresentation",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        },
+        {
+          "name": "open",
+          "descriptor": "([BI)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_open",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        },
+        {
+          "name": "openWithRuntime",
+          "descriptor": "([BIJ)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_openWithRuntime",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        },
+        {
+          "name": "presentScheduledFrame",
+          "descriptor": "(J)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeGame_presentScheduledFrame",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        }
+      ]
+    },
+    "NativeUiPreview": {
+      "fields_tyn": [],
+      "fields_emberfall": [],
+      "native_count": {
+        "tyn": 20,
+        "emberfall": 22
+      },
+      "native_methods": [
+        {
+          "name": "capture",
+          "descriptor": "(JLandroid/graphics/Bitmap;)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_capture",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartComposite",
+          "descriptor": "(JILandroid/graphics/Bitmap;Landroid/graphics/Bitmap;Landroid/graphics/Bitmap;Landroid/graphics/Bitmap;)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartComposite",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartLayerMask",
+          "descriptor": "(JI)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartLayerMask",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartLayerRevision",
+          "descriptor": "(JI)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartLayerRevision",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartLayers",
+          "descriptor": "(JILandroid/graphics/Bitmap;Landroid/graphics/Bitmap;Landroid/graphics/Bitmap;)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartLayers",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartNeedsComposite",
+          "descriptor": "(JI)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartNeedsComposite",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartTextureIds",
+          "descriptor": "(JII)[J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartTextureIds",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "chartTextureWithinBudget",
+          "descriptor": "(JIZI)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_chartTextureWithinBudget",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "claim",
+          "descriptor": "(JJ)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_claim",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "close",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_close",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "closeWipe",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_closeWipe",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "create",
+          "descriptor": "([BJJ)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_create",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "createWipe",
+          "descriptor": "(Landroid/graphics/Bitmap;Landroid/graphics/Bitmap;III)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_createWipe",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "drawWipe",
+          "descriptor": "(JLandroid/graphics/Bitmap;III)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_drawWipe",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "page",
+          "descriptor": "(JIZ)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_page",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "prime",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_prime",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "reset",
+          "descriptor": "(J[BI[BIZZJZ)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_reset",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "savedScreen",
+          "descriptor": "(J[III)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_savedScreen",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "surface",
+          "descriptor": "(JLandroid/view/Surface;)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_surface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "tick",
+          "descriptor": "(JIIZZIZ)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_tick",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "presentFrame",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_presentFrame",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        },
+        {
+          "name": "stepOnly",
+          "descriptor": "(JIIZZIZ)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_NativeUiPreview_stepOnly",
+          "tyn_host": false,
+          "emberfall_current": true,
+          "optional_for_tyn": true
+        }
+      ]
+    },
+    "MoviePlayback": {
+      "fields_tyn": [
+        {
+          "name": "TAG",
+          "type": "java.lang.String",
+          "descriptor": "Ljava/lang/String;",
+          "value": "\"SystemNNN\""
+        },
+        {
+          "name": "RATE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "48000"
+        }
+      ],
+      "fields_emberfall": [
+        {
+          "name": "TAG",
+          "type": "java.lang.String",
+          "descriptor": "Ljava/lang/String;",
+          "value": "\"SystemNNN\""
+        },
+        {
+          "name": "RATE",
+          "type": "int",
+          "descriptor": "I",
+          "value": "48000"
+        }
+      ],
+      "native_count": {
+        "tyn": 8,
+        "emberfall": 8
+      },
+      "native_methods": [
+        {
+          "name": "close",
+          "descriptor": "(J)V",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_close",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "next",
+          "descriptor": "(JI)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_next",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "open",
+          "descriptor": "([BLandroid/view/Surface;)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_open",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "openVideo",
+          "descriptor": "([B)J",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_openVideo",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "present",
+          "descriptor": "(J)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_present",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "samples",
+          "descriptor": "(J[S)I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_samples",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "setSurface",
+          "descriptor": "(JLandroid/view/Surface;)Z",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_setSurface",
+          "tyn_host": true,
+          "emberfall_current": true
+        },
+        {
+          "name": "size",
+          "descriptor": "(J)[I",
+          "jni_symbol": "Java_com_tyranor_runtime_systemnnn_MoviePlayback_size",
+          "tyn_host": true,
+          "emberfall_current": true
+        }
+      ]
+    }
+  },
+  "reverse_callbacks": [
+    {
+      "class": "com/tyranor/runtime/systemnnn/GameResourcePaths",
+      "member": "encodeFilename",
+      "descriptor": "([B)[B",
+      "access": "static",
+      "required": true,
+      "evidence": "platform/android/player/resource_names_jni.hpp:22-31"
+    },
+    {
+      "class": "com/tyranor/runtime/systemnnn/GameRunner",
+      "member": "captureOverlapSource",
+      "descriptor": "(IILandroid/graphics/Bitmap;)Landroid/graphics/Bitmap;",
+      "access": "virtual",
+      "required": false,
+      "note": "仅在 tickStory 传入非 null host 时解析；当前调用点均传 null（GameRunner.java）"
+    }
+  ],
+  "notes": [
+    "Descriptors taken from javap -p -s -constants of TYN 813d296e and SystemNNN-Emberfall fe8dc83 Java sources.",
+    "TYN 186 native declarations are all present in both C++ baseline and Rust candidate exports with identical parameter/return types.",
+    "Six extra Emberfall methods are optional for the TYN 1.85 host; TYN never calls them.",
+    "Old bundled library (5,848,304 B, SHA-256 e57fb881...) is a C++ baseline build exporting the 186 required symbols plus open, openWithRuntime and 7 legacy symbols."
+  ]
+}
