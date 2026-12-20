@@ -2,7 +2,7 @@
 
 - 日期：2026-12-20
 - 方案：单库发行与 TYN 独立拉取，方案 A（独立复制 Fetch 任务）
-- 状态：P0–P1 完成；P2–P7 待实施
+- 状态：P0–P2 完成；P3–P7 待实施
 
 各阶段按实施顺序追加记录。单库发行以 `SIRENA-Core/SystemNNN-Emberfall` Release 的 `libsystemnnn.so` 为交付物，TYN 按 `gradle/systemnnn.properties` 固定版本下载并校验。
 
@@ -104,3 +104,17 @@ python3 tools/check-systemnnn-runtime.py
 - 旧路径对照：`build_player.py --native cxx --movie-codec-linkage static` 成功生成静态 APK（`build/native-runtime/p1-player-static.apk`）；从 APK 提取的 `libsystemnnn.so` 与独立产物同大小、同 JNI 符号与 NEEDED、同对齐，仅 Build ID 及关联 20 字节不同（构建目录差异）。`build_player.py --help`、`package_tyn.py` 导入检查通过。
 - 实机对照（TYN 1.85 旧宿主 + 新 `dist/libsystemnnn.so`）：先将 TYN 解压缓存中的旧库（SHA-256 `e57fb881…`）备份，再把新库写入 `files/engine_runtime/systemnnn/`；启动后 `/proc/<pid>/maps` 确认加载新库，依次通过启动遮罩→开场提示→标题→「新的游戏」→中文对白与背景画面（截图 `build/device/p1-newlib/01..08*.png`），无崩溃/ANR/UnsatisfiedLinkError；测试后已恢复旧库哈希并确认 `sav` 与 `emberfall-system.cfg` 哈希与 P0 基线一致。
 - Rust 候选路径：`--native rust --dist build/native-runtime/rust-dist` 成功（Rust 1.96.0、cargo-ndk 4.1.2、aarch64-linux-android、`--locked`）；产物 11,691,352 B，SHA-256 `0a69dbd1618e116671c4dd242194bb6af9af39d18c3e73b60f40237e011c572b`；NEEDED 同样仅 6 个系统库且 LOAD 对齐 `0x4000`；Java 导出 194 个 = 契约 192 个 + 2 个 smoke shim。仅验证构建链，不进入首发 Release。
+
+## P2 · 产物验证与发行材料
+
+- 新增 `platform/android/verify_runtime.py`（三种模式）：
+  - `--library PATH [--ndk PATH]`：检查 ELF64/小端/ET_DYN/AArch64、全部 PT_LOAD 对齐 `0x4000`/`0x10000`、NEEDED 严格等于 6 个系统库（拒绝独立 FFmpeg、`libc++_shared.so`、`libSDL*` 与任何未声明依赖）、JNI 契约 192/192（含 TYN 186/186，允许 7 个遗留符号与 2 个 Rust smoke shim，其他 `Java_*` 拒绝）。
+  - `--dist DIR --write-release --backend {cxx,rust} [--test-result TEXT]...`：校验库后按最终字节写 `SHA256SUMS`（单行 `<sha256>  libsystemnnn.so`）与 `runtime.md`；生成前检查许可/源码文件存在，拒绝 dist 多余文件，禁止 runtime.md 泄漏本机绝对路径。
+  - `--dist DIR --verify-dist`：不依赖 build 树或 build-info，校验精确三文件白名单、无符号链接、SHA256SUMS、runtime.md 字段/固定链接与本机路径，并重跑全部库检查。
+- `build_runtime.py` 追加写 `build/native-runtime/<backend>-arm64-static/build-info.json`（不进 dist）：记录 backend/ABI/API/静态链接/FFmpeg 摘要与缓存 key/NDK 修订/CMake 或 Rust 工具链/source commit/版本/产物字节与摘要。P1 原有 CLI、stdout 与 dist 内容不变。
+- `runtime.md` 字段：`Source-Commit`（40 位）、`Version`（0.9.1）、`Backend`、`Platform`、`ABI`、`API`、`Linkage`、`FFmpeg-Version/Source-SHA256/Script-SHA256/Cache-Key`、`NDK-Pkg-Revision`、`Toolchain-Clang/Linker/CMake` 或 `Toolchain-Rustc/CargoNdk`、`Library-Filename/Size/SHA256`、测试结果、复建命令与固定 commit 链接。许可/源码固定链接包含源码树、LICENSE、THIRD_PARTY_NOTICES.md、FFmpeg 8.1.3 codeload 源码与 `COPYING.LGPLv2.1`、`build_movie_codec.sh`、`platform/android/tyn/README.md` 静态重链接说明、zlib/libpng/stb 许可、VNTranslationTools 许可、`gen_rust_licenses.py`。
+- 本地验收（C++ baseline 产物）：
+  - `python3 platform/android/verify_runtime.py --library dist/libsystemnnn.so`：PASS（ELF/对齐/6 项 NEEDED/192/192 契约；199 Java 导出 = 契约 192 + 7 遗留）。
+  - `--dist dist --write-release --backend cxx`：生成 SHA256SUMS 与 runtime.md，`verify-dist` PASS；本地记录工具链 Clang 19.0.0 / LLD 19.0.0 / CMake 4.3.4、NDK 28.0.13004108、缓存 key `e16d5256…4f858d`。本地 `dist` 仅作验证产物（未入库），正式 Release 的 runtime.md 由 P3 工作流在发布 commit 上重新生成。
+  - 负向自测 `python3 platform/android/verify/test_verify_runtime.py -v`：**14/14 通过**，覆盖错误 ABI、截断损坏库、缺必需 JNI、二进制内未声明 `Java_com_tyranor_*`、动态 `libavcodec.so`/`libc++_shared.so`/`libSDL2.so`/未声明依赖夹具、篡改 SHA256SUMS、dist 多余文件/符号链接、runtime.md 本机路径泄漏、build-info 往返、Rust 候选 dist。
+- 未验证项：GitHub Release 实际上传/匿名下载与 CI 工作流（P3）；视频、手动存读档、快照校验与 Release R8 设备回归（P7）。

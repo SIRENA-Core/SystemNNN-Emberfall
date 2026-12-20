@@ -6,6 +6,7 @@ and never builds APKs or reads signing configuration.
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -366,6 +367,113 @@ def verify_single_library(library, ndk):
 # Backward-compatible name for the former Rust-only single-library check.
 verify_rust_single_library = verify_single_library
 
+def player_version():
+    """Read versionName from the player manifest as release metadata only."""
+    manifest = PLAYER / "AndroidManifest.xml"
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise SystemExit(f"error: cannot read player version from {manifest}: {exc}")
+    match = re.search(r'android:versionName="([^"]+)"', text)
+    if not match or not match.group(1).strip():
+        raise SystemExit(f"error: AndroidManifest.xml has no android:versionName: {manifest}")
+    return match.group(1).strip()
+
+def source_commit():
+    """Return the 40-character lowercase source commit from GITHUB_SHA or git HEAD."""
+    sha = os.getenv("GITHUB_SHA", "").strip()
+    if sha:
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            return sha
+        raise SystemExit(f"error: GITHUB_SHA must be a 40-character lowercase hex commit, got {sha!r}")
+    try:
+        result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                capture_output=True, text=True)
+    except OSError as exc:
+        raise SystemExit(f"error: cannot run git to resolve the source commit: {exc}")
+    value = result.stdout.strip()
+    if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", value):
+        return value
+    raise SystemExit("error: cannot determine source commit; set GITHUB_SHA or build from a git checkout")
+
+def cmake_version():
+    result = subprocess.run([str(resolve_cmake()), "--version"], capture_output=True, text=True)
+    match = re.search(r"cmake version\s+(\S+)", result.stdout)
+    if result.returncode != 0 or not match:
+        raise SystemExit(f"error: cannot determine CMake version: {(result.stderr or result.stdout).strip()}")
+    return match.group(1)
+
+def rust_toolchain_versions(cargo):
+    rustc = os.getenv("RUSTC") or shutil.which("rustc")
+    if not rustc:
+        raise SystemExit(f"error: rustc not found on PATH; install Rust {RUST_VERSION}")
+    result = subprocess.run([str(rustc), "--version"], capture_output=True, text=True)
+    match = re.search(r"\brustc\s+(\S+)", result.stdout)
+    if result.returncode != 0 or not match:
+        raise SystemExit(f"error: rustc --version failed: {(result.stderr or result.stdout).strip()}")
+    probe = subprocess.run([str(cargo), "ndk", "--version"], capture_output=True, text=True)
+    combined = probe.stdout + " " + probe.stderr
+    probe_match = re.search(r"\b(\d+(?:\.\d+)+)\b", combined)
+    if probe.returncode != 0 or not probe_match:
+        raise SystemExit(f"error: cargo ndk --version failed: {combined.strip()}")
+    return match.group(1), probe_match.group(1)
+
+def relative_repo_path(path):
+    try:
+        return Path(path).resolve().relative_to(ROOT.resolve()).as_posix()
+    except (OSError, ValueError):
+        return Path(path).name
+
+def write_build_info(backend, ndk, codec, final, unstripped, build_dir):
+    """Write machine-readable build metadata outside dist/."""
+    build_dir = Path(build_dir)
+    cache_key = Path(codec).name
+    if not re.fullmatch(r"[0-9a-f]{64}", cache_key):
+        archive = ensure_ffmpeg_archive()
+        cache_key = ffmpeg_cache_key(archive, ndk, "static", backend)
+    final = Path(final)
+    info = {
+        "schema": 1,
+        "backend": backend,
+        "abi": ABI,
+        "api": ANDROID_API,
+        "linkage": "static",
+        "ffmpeg_version": MOVIE_CODEC_VERSION,
+        "ffmpeg_source_sha256": FFMPEG_SOURCE_SHA256,
+        "ffmpeg_script_sha256": sha256_file(ANDROID / "build_movie_codec.sh"),
+        "ffmpeg_cache_key": cache_key,
+        "ndk_revision": ndk_revision(ndk),
+        "source_commit": source_commit(),
+        "player_version": player_version(),
+        "artifact": {
+            "filename": final.name,
+            "size_bytes": final.stat().st_size,
+            "sha256": sha256_file(final),
+            "build_dir_relative": relative_repo_path(build_dir),
+            "stripped_relative": relative_repo_path(Path(build_dir) / "libsystemnnn-stripped.so"),
+            "unstripped_relative": relative_repo_path(unstripped),
+        },
+    }
+    if backend == "cxx":
+        info["cmake_version"] = cmake_version()
+    else:
+        rustc_version, cargo_ndk_version = rust_toolchain_versions(rust_cargo())
+        info["rustc_version"] = rustc_version
+        info["cargo_ndk_version"] = cargo_ndk_version
+    path = build_dir / "build-info.json"
+    pending = path.with_name(path.name + ".tmp")
+    try:
+        pending.write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        pending.replace(path)
+    except OSError as exc:
+        try:
+            if pending.exists():
+                pending.unlink()
+        except OSError:
+            pass
+        raise SystemExit(f"error: cannot write build info {path}: {exc}")
+    return path
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", choices=("cxx", "rust"), required=True,
@@ -408,6 +516,7 @@ def main():
     finally:
         if pending.exists():
             pending.unlink()
+    write_build_info(native_mode, ndk, codec, final, unstripped, build_dir)
     print(f"native backend: {native_mode}")
     print(f"ndk: {ndk} (Pkg.Revision {ndk_revision(ndk)})")
     print(f"ffmpeg cache: {codec}")
