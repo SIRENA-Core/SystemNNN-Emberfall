@@ -2,7 +2,7 @@
 
 - 日期：2026-12-20
 - 方案：单库发行与 TYN 独立拉取，方案 A（独立复制 Fetch 任务）
-- 状态：P0 完成；P1–P7 待实施
+- 状态：P0–P1 完成；P2–P7 待实施
 
 各阶段按实施顺序追加记录。单库发行以 `SIRENA-Core/SystemNNN-Emberfall` Release 的 `libsystemnnn.so` 为交付物，TYN 按 `gradle/systemnnn.properties` 固定版本下载并校验。
 
@@ -90,3 +90,17 @@ python3 tools/check-systemnnn-runtime.py
 匿名下载检查：无 token `curl -sIL https://github.com/SIRENA-Core/SystemNNN-Emberfall` 返回 HTTP 200（公共仓库）；v0.9.1 已发布附件匿名 `302 → 200`（`SystemNNN-Emberfall-0.9.1-arm64.apk`，12,313,975 B）。仓库当前无 `release` environment，由 P3 工作流首次运行时创建；后续 `releases/download/{tag}/libsystemnnn.so` 可匿名获取的前提是发布任务上传该附件。
 
 **通过结论**：旧库可复测、可恢复（备份与回退提交已记录）；首发候选后端与 TYN 1.85 宿主兼容边界已明确；未验证项转入 P7 设备验收清单。
+
+## P1 · Emberfall 分离原生编译
+
+- 新增 `platform/android/build_runtime.py`：SDK/NDK 探测、FFmpeg 8.1.3 固定摘要校验与准备、CMake/cargo-ndk 编译、Strip 和 NEEDED 依赖检查；`build_player.py` 改为复用这些函数（APK 组装、Java/D8 与签名逻辑仍留在播放器脚本）。
+- 独立入口 CLI：`python3 platform/android/build_runtime.py --native {cxx,rust} [--dist DIR]`。`--native` 必填无默认值；单库固定 `static` 链接 FFmpeg，不接受 `shared`。入口不读取 `EMBERFALL_SIGN_*`、不解析播放器 Manifest、不调用 APK 工具。
+- FFmpeg 缓存：`build/tyranor/movie-codec-arm64/<sha256>/`，key 由源码摘要、`build_movie_codec.sh` 内容摘要、NDK 路径与 `Pkg.Revision`、ABI、API、链接模式、后端派生；仅 `.emberfall-cache-key` 与所需产物齐全才命中，旧的无 key 目录不复用。
+- 构建产物（C++ baseline，无签名环境）：
+  - `dist/libsystemnnn.so`：5,999,792 B，SHA-256 `84dd5883b17a88892216c2eb5d9905f40235084c9e2ff3a02007e094b1e875b7`；`dist/` 内仅此一个文件。
+  - 未 Strip 排障库：`build/native-runtime/cxx-arm64-static/libsystemnnn.so`（55,462,072 B），不进入 `dist/`。
+  - 二次执行 `--native cxx` 命中关键缓存，0.75s 完成，产物哈希不变。
+- ELF/依赖/JNI：ELF64 小端、ET_DYN、AArch64；全部 PT_LOAD 对齐 `0x4000`；NEEDED 仅 `libm.so`、`libandroid.so`、`libjnigraphics.so`、`liblog.so`、`libdl.so`、`libc.so`；导出 JNI 199 个 = 契约快照 192 个 + 7 个遗留符号（`compositeScreenLayer`、`copyStoryFrame`、`detectPcSystemSaveVersion`、`pcSystemSaveFormat`、`pcSystemSaveVersions`、`releaseScreenLayer`、`takeScreenLayer`），覆盖旧库全部 195 个符号并新增 4 个 0.9.1 可选方法（`deferTickPresentation`、`presentScheduledFrame`、`stepOnly`、`presentFrame`）。
+- 旧路径对照：`build_player.py --native cxx --movie-codec-linkage static` 成功生成静态 APK（`build/native-runtime/p1-player-static.apk`）；从 APK 提取的 `libsystemnnn.so` 与独立产物同大小、同 JNI 符号与 NEEDED、同对齐，仅 Build ID 及关联 20 字节不同（构建目录差异）。`build_player.py --help`、`package_tyn.py` 导入检查通过。
+- 实机对照（TYN 1.85 旧宿主 + 新 `dist/libsystemnnn.so`）：先将 TYN 解压缓存中的旧库（SHA-256 `e57fb881…`）备份，再把新库写入 `files/engine_runtime/systemnnn/`；启动后 `/proc/<pid>/maps` 确认加载新库，依次通过启动遮罩→开场提示→标题→「新的游戏」→中文对白与背景画面（截图 `build/device/p1-newlib/01..08*.png`），无崩溃/ANR/UnsatisfiedLinkError；测试后已恢复旧库哈希并确认 `sav` 与 `emberfall-system.cfg` 哈希与 P0 基线一致。
+- Rust 候选路径：`--native rust --dist build/native-runtime/rust-dist` 成功（Rust 1.96.0、cargo-ndk 4.1.2、aarch64-linux-android、`--locked`）；产物 11,691,352 B，SHA-256 `0a69dbd1618e116671c4dd242194bb6af9af39d18c3e73b60f40237e011c572b`；NEEDED 同样仅 6 个系统库且 LOAD 对齐 `0x4000`；Java 导出 194 个 = 契约 192 个 + 2 个 smoke shim。仅验证构建链，不进入首发 Release。
